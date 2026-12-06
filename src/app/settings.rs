@@ -1510,6 +1510,77 @@ fn eq_editor(
             super::eq_widget::show(ui, freqs, &mut g, range, step, false, &mut None);
         }
     }
+    if let Some(p) = preset_table(ui, device, freqs, gains.as_deref(), step, presets) {
+        super::devices::preview_eq(device, Some(p.clone()));
+        *gains = Some(p);
+    }
+}
+
+/// Every preset as this device plays it, gain by band, folded away until
+/// opened. A click on a name picks it (and ticks the equaliser).
+fn preset_table(
+    ui: &mut egui::Ui,
+    device: Device,
+    freqs: &[f32],
+    gains: Option<&[f32]>,
+    step: f32,
+    presets: &[crate::config::EqPreset],
+) -> Option<Vec<f32>> {
+    use super::eq_presets;
+    let now = gains.and_then(|g| eq_presets::matching(g, freqs, step, presets));
+    let mut pick = None;
+    egui::CollapsingHeader::new("All presets, band by band")
+        .id_salt((device.name(), "eq-table"))
+        .default_open(false)
+        .show(ui, |ui| {
+            let mine = presets.iter().map(|p| (p.name.as_str(), p.gains.clone(), None));
+            let rows: Vec<(&str, Vec<f32>, Option<&str>)> = eq_presets::STANDARD
+                .iter()
+                .map(|s| (s.name, s.gains(freqs, step), Some(s.about)))
+                .chain(mine)
+                .collect();
+            egui::Grid::new((device.name(), "eq-table-grid"))
+                .striped(true)
+                .spacing([10.0, 3.0])
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Preset").strong());
+                    for &hz in freqs {
+                        ui.label(
+                            egui::RichText::new(format!("{} Hz", super::eq_widget::short_band(hz)))
+                                .strong(),
+                        )
+                        .on_hover_text(super::eq_widget::region(hz).0);
+                    }
+                    ui.label(egui::RichText::new("What it is for").strong());
+                    ui.end_row();
+                    for (name, g, about) in &rows {
+                        let on = now.as_deref() == Some(*name);
+                        let r = ui.selectable_label(on, *name);
+                        if r.on_hover_text("Click to pick it.").clicked() {
+                            pick = Some(g.clone());
+                        }
+                        for i in 0..freqs.len() {
+                            let v = g.get(i).copied().unwrap_or(0.0);
+                            let t = egui::RichText::new(gain_text(v)).monospace();
+                            ui.label(if v == 0.0 { t.weak() } else { t });
+                        }
+                        let about = about.unwrap_or("Yours.");
+                        ui.scope(|ui| {
+                            ui.set_max_width(320.0);
+                            ui.add(egui::Label::new(egui::RichText::new(about).weak()).wrap());
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+    pick
+}
+
+/// A gain for the preset table: "+5", "-1.5", "0".
+fn gain_text(db: f32) -> String {
+    let t = if db == 0.0 { "0".to_owned() } else { format!("{db:+.1}") };
+    let t = t.strip_suffix(".0").unwrap_or(&t).to_owned();
+    format!("{t:>5}")
 }
 
 /// The sidetone: ticked, the level is set each time the headset connects;
@@ -1588,6 +1659,14 @@ mod tests {
         let at = chrono::DateTime::<chrono::Local>::from(b.at).format("%H:%M").to_string();
         s.prox2.battery = Some(b);
         assert_eq!(device_line(Device::ProX2, &s), format!("\u{1F50B} 42% charging, read at {at}"));
+    }
+
+    #[test]
+    fn preset_gains_read_short_and_line_up() {
+        assert_eq!(gain_text(5.0), "   +5");
+        assert_eq!(gain_text(-1.5), " -1.5");
+        assert_eq!(gain_text(0.0), "    0");
+        assert_eq!(gain_text(-0.0), "    0");
     }
 
     #[test]

@@ -199,7 +199,7 @@ pub fn region(hz: f32) -> (&'static str, &'static str) {
 }
 
 /// "40", "1.2k", "12.5k": short enough for under a point.
-fn short_band(hz: f32) -> String {
+pub(super) fn short_band(hz: f32) -> String {
     if hz >= 1000.0 { format!("{:.1}k", hz / 1000.0) } else { format!("{hz:.0}") }
 }
 
