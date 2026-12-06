@@ -42,6 +42,7 @@ pub mod keynames;
 pub mod lighting;
 pub mod macros;
 pub mod onboard;
+pub mod onboard_eq;
 pub mod perkey;
 pub mod platform;
 

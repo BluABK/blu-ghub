@@ -143,7 +143,7 @@ pub struct Headset {
 
 /// The PRO X 2 LIGHTSPEED headset. Each setting is sent when the headset
 /// connects, and only if it holds another value; unset leaves its own.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProX2 {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,6 +151,14 @@ pub struct ProX2 {
     /// Minutes without sound before it turns itself off; 0 never.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_off_minutes: Option<u8>,
+    /// The headset's own equaliser: whole dB for each of its bands, 80 Hz
+    /// up, sent each time it connects (it forgets it when switched off).
+    /// Unset: the headset's own, the curve it starts with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equaliser: Option<Vec<f32>>,
+    /// Equaliser curves saved by name, for its bands.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub eq_presets: Vec<EqPreset>,
 }
 
 impl ProX2 {
@@ -282,6 +290,25 @@ impl Config {
         if let Some(eq) = &mut self.headset.equaliser {
             gains(eq);
         }
+        let whole = |eq: &mut Vec<f32>| {
+            eq.truncate(32);
+            for g in eq.iter_mut() {
+                *g = if g.is_finite() { g.round().clamp(-12.0, 12.0) + 0.0 } else { 0.0 };
+            }
+        };
+        if let Some(eq) = &mut self.prox2.equaliser {
+            whole(eq);
+        }
+        let mut names = std::collections::HashSet::new();
+        self.prox2.eq_presets.retain_mut(|p| {
+            p.name = p.name.trim().to_owned();
+            let keep = !p.name.is_empty() && names.insert(p.name.to_lowercase());
+            if !keep {
+                tracing::warn!("config: prox2.eq_presets: {:?} unnamed or twice; left out", p.name);
+            }
+            whole(&mut p.gains);
+            keep
+        });
         let mut names = std::collections::HashSet::new();
         self.headset.eq_presets.retain_mut(|p| {
             p.name = p.name.trim().to_owned();
@@ -483,6 +510,14 @@ mod tests {
         let c = c.sanitized();
         assert_eq!(c.prox2.sidetone, Some(Sidetone { on: true, level: 100 }));
         assert_eq!(c.prox2.auto_off_minutes, Some(0));
+        assert_eq!(c.prox2.equaliser, None);
+    }
+
+    #[test]
+    fn the_pro_x_2s_equaliser_is_whole_db_within_range() {
+        let c: Config =
+            toml::from_str("[prox2]\nequaliser = [2.6, -20.0, 0.4, 13.0, -0.4]\n").unwrap();
+        assert_eq!(c.sanitized().prox2.equaliser, Some(vec![3.0, -12.0, 0.0, 12.0, 0.0]));
     }
 
     #[test]

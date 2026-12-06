@@ -19,6 +19,7 @@ use anyhow::{Result, bail};
 use super::{Tee, hex, now_stamp};
 use crate::centurion::{self, CentError, Channel, Target, feature};
 use crate::hid;
+use crate::onboard_eq::{self, Band};
 
 const PID: u16 = 0x0AF7;
 const OTHER_PAGE: u16 = 0xFF13;
@@ -229,9 +230,7 @@ pub fn run(seconds: u64) -> Result<()> {
             for slot in [0x00u8, 0x80] {
                 let what = format!("ONBOARD_EQ slot {slot:#04x} (fn1)");
                 if let Some(p) = show(&mut out, &what, ch.request(h, i, 1, &[slot])) {
-                    for (hz, db, q) in eq_bands(&p) {
-                        out.line(&format!("    {hz} Hz: {db:+} dB, q {q}"));
-                    }
+                    show_bands(&mut out, &onboard_eq::bands(&p));
                 }
             }
         }
@@ -277,17 +276,172 @@ pub fn run(seconds: u64) -> Result<()> {
     Ok(())
 }
 
-/// The bands of an equaliser reply: `[slot, n, n × (Hz hi, Hz lo, dB, q)]`.
-fn eq_bands(p: &[u8]) -> Vec<(u16, i8, u8)> {
-    let n = p.get(1).copied().unwrap_or(0) as usize;
-    p.get(2..)
-        .unwrap_or(&[])
-        .as_chunks::<4>()
-        .0
+fn show_bands(out: &mut Tee, bands: &[Band]) {
+    for b in bands {
+        out.line(&format!("    {} Hz: {:+} dB, q {}", b.hz, b.db, b.q));
+    }
+    out.flush();
+}
+
+/// A line from the console, logged.
+fn ask(out: &mut Tee, prompt: &str) -> String {
+    out.console(prompt);
+    out.flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    let answer = answer.trim().to_owned();
+    out.file_only(&format!("  answer: {answer:?}"));
+    answer
+}
+
+/// The equaliser's two reads, and what each gives.
+const READS: [(u8, &str); 2] = [
+    (onboard_eq::READ_STARTUP, "at start-up (read 0x00)"),
+    (onboard_eq::READ_PLAYING, "playing (read 0x80)"),
+];
+
+/// Set the playing equaliser slot to `bands`, then read it back.
+fn set_playing(
+    ch: &mut Channel,
+    out: &mut Tee,
+    h: Target,
+    i: u8,
+    bands: &[Band],
+    field_times: f64,
+) -> Result<()> {
+    let params = onboard_eq::set_params_with(onboard_eq::SET_PLAYING, bands, field_times);
+    out.file_only(&format!("  sending fn2 ({} bytes): {}", params.len(), hex(&params)));
+    match ch.request(h, i, 2, &params) {
+        Ok(r) => out.line(&format!("  set; the headset answered {}", hex(&r))),
+        Err(e) => bail!("the headset did not take it: {e}"),
+    }
+    for (slot, what) in READS {
+        match ch.request(h, i, 1, &[slot]) {
+            Ok(p) => {
+                let got = onboard_eq::bands(&p);
+                let gains: Vec<String> = got.iter().map(|b| format!("{:+}", b.db)).collect();
+                let same = if got == bands { "  (what was sent)" } else { "" };
+                out.line(&format!("  {what} now reads {} dB{same}", gains.join(" ")));
+            }
+            Err(e) => out.line(&format!("  reading {what}: {e}")),
+        }
+    }
+    out.flush();
+    Ok(())
+}
+
+/// `prox2-eq [G1 .. G5]`: the onboard equaliser's two slots; with gains,
+/// sets the curve playing to them (set 0x00, forgotten at power-off), and
+/// switches between it and the earlier one on Enter. Nothing is stored in
+/// the headset's flash.
+pub fn eq(args: &[&str], field_times: f64) -> Result<()> {
+    if !(0.25..=4.0).contains(&field_times) {
+        bail!("--rescale-field takes 0.25 to 4");
+    }
+    let gains: Vec<i8> = args
         .iter()
-        .take(n)
-        .map(|b| (u16::from_be_bytes([b[0], b[1]]), b[2] as i8, b[3]))
-        .collect()
+        .map(|a| {
+            a.parse::<i8>().map_err(|_| anyhow::anyhow!("bad gain {a:?}: whole dB, -12 to 12"))
+        })
+        .collect::<Result<_>>()?;
+    if let Some(g) = gains.iter().find(|g| !(onboard_eq::MIN_DB..=onboard_eq::MAX_DB).contains(*g))
+    {
+        bail!("{g} dB is outside -12 to 12");
+    }
+    let _lock = crate::hidpp::acquire_lock()?;
+    let mut out = Tee::create("prox2-eq");
+    out.line(&format!("BluGHub-diag prox2-eq {} at {}", crate::version(), now_stamp()));
+    let all = hid::logitech_collections()?;
+    let Some(info) = centurion::collection(&all, PID) else {
+        bail!("no PRO X 2 LIGHTSPEED dongle (046D:0AF7) found")
+    };
+    let mut ch = Channel::open(info)?;
+    ch.timeout = Duration::from_secs(3);
+    let h = ch.headset()?;
+    let i = match ch.feature_index(h, feature::ONBOARD_EQ) {
+        Ok(Some(i)) => i,
+        Ok(None) => bail!("the headset has no onboard equaliser"),
+        Err(CentError::HeadsetOff) => bail!("the headset is off: switch it on first"),
+        Err(e) => bail!("finding the equaliser: {e}"),
+    };
+    show(&mut out, "equaliser info (fn0)", ch.request(h, i, 0, &[]));
+    let mut before = Vec::new();
+    for (slot, what) in READS {
+        let p = ch
+            .request(h, i, 1, &[slot])
+            .map_err(|e| anyhow::anyhow!("reading slot {slot:#04x}: {e}"))?;
+        out.line(&format!("  {what}:"));
+        let b = onboard_eq::bands(&p);
+        show_bands(&mut out, &b);
+        if slot == onboard_eq::READ_PLAYING {
+            before = b;
+        }
+    }
+    if gains.is_empty() {
+        out.line(&format!("Written to {}", out.path.display()));
+        out.flush();
+        return Ok(());
+    }
+    if gains.len() != before.len() {
+        bail!("the headset has {} bands; give a gain for each", before.len());
+    }
+    let wanted = onboard_eq::with_gains(&before, &gains);
+    out.line("");
+    out.line("  This sets the curve playing (until the headset is switched off) to:");
+    show_bands(&mut out, &wanted);
+    out.line(
+        "  Nothing is stored in the headset's flash. Turn the volume down \
+         before the first try: the coefficients are worked out here, and a mistake in them would \
+         be heard at once.",
+    );
+    if ask(&mut out, "  Type SET and press Enter to send it (anything else stops): ") != "SET" {
+        out.line("  not set; nothing sent");
+        out.flush();
+        return Ok(());
+    }
+    if field_times != 1.0 {
+        out.line(&format!(
+            "  Experiment: the new curve's rescale field is {field_times} times what it should be \
+             (the filters themselves are not changed); the earlier curve is sent as usual."
+        ));
+    }
+    set_playing(&mut ch, &mut out, h, i, &wanted, field_times)?;
+    out.line("");
+    out.line("");
+    out.line("  Listen now; Enter switches between the new curve and the earlier one, to compare.");
+    out.line("  KEEP leaves the new one playing (switch the headset off and on, and run");
+    out.line(
+        "  `BluGHub-diag prox2-eq` again, to see whether it lasts); Q puts the earlier one back.",
+    );
+    let mut new = true;
+    loop {
+        let now = if new { "the new curve" } else { "the earlier curve" };
+        let answer = ask(&mut out, &format!("  Playing {now}. Enter / KEEP / Q: "));
+        match answer.to_ascii_uppercase().as_str() {
+            "KEEP" if new => {
+                out.line("  kept");
+                break;
+            }
+            "KEEP" | "Q" => {
+                if new {
+                    out.line("  putting the earlier curve back");
+                    set_playing(&mut ch, &mut out, h, i, &before, 1.0)?;
+                }
+                break;
+            }
+            _ => {
+                new = !new;
+                if new {
+                    set_playing(&mut ch, &mut out, h, i, &wanted, field_times)?;
+                } else {
+                    set_playing(&mut ch, &mut out, h, i, &before, 1.0)?;
+                }
+            }
+        }
+    }
+    out.line(&format!("Written to {}", out.path.display()));
+    out.flush();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -298,18 +452,5 @@ mod tests {
     fn the_feature_table_reads_as_id_type_and_version() {
         let e = [0x02, 0x00, 0x01, 0x00, 0x01, 0x06, 0x36, 0x00, 0x03, 0xAA];
         assert_eq!(entries(&e), [(0x0001, 0, 1), (0x0636, 0, 3)]);
-    }
-
-    #[test]
-    fn equaliser_bands_read_as_hz_db_and_q() {
-        // Invented gains on the five bands.
-        let p = [
-            0x00, 0x05, 0x00, 0x50, 0x02, 0x02, 0x00, 0xF0, 0xFF, 0x01, 0x02, 0xEE, 0x00, 0x02,
-            0x08, 0x98, 0x03, 0x02, 0x19, 0xC8, 0xFD, 0x01,
-        ];
-        assert_eq!(
-            eq_bands(&p),
-            [(80, 2, 2), (240, -1, 1), (750, 0, 2), (2200, 3, 2), (6600, -3, 1)]
-        );
     }
 }

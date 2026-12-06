@@ -29,6 +29,7 @@ use crate::hid::HidInfo;
 use crate::hidpp::{self, Channel, Event, HidppError, RECEIVER, Waker, feature};
 use crate::input::ButtonAction;
 use crate::lighting::{HeadsetLighting, Rgb};
+use crate::onboard_eq;
 use crate::perkey;
 
 pub const WM_APP_STATE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
@@ -50,17 +51,27 @@ struct EqSlot {
     waker: Option<Waker>,
 }
 
-static EQ_SLOT: Mutex<EqSlot> = Mutex::new(EqSlot { wanted: None, waker: None });
+/// The G935's (Windows' equaliser for it) and the PRO X 2's (its own).
+static EQ_SLOTS: [Mutex<EqSlot>; 2] = [
+    Mutex::new(EqSlot { wanted: None, waker: None }),
+    Mutex::new(EqSlot { wanted: None, waker: None }),
+];
 
-fn eq_slot() -> std::sync::MutexGuard<'static, EqSlot> {
-    EQ_SLOT.lock().unwrap_or_else(|e| e.into_inner())
+fn eq_slot_of(device: Device) -> std::sync::MutexGuard<'static, EqSlot> {
+    let n = usize::from(device == Device::ProX2);
+    EQ_SLOTS[n].lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Have Windows play the headset with these gains, or (`None`) go back to
-/// the saved equaliser, or the one found when none is saved. Written only
-/// when it changes what Windows has; heard from the next playback start.
-pub fn preview_eq(gains: Option<Vec<f32>>) {
-    let mut slot = eq_slot();
+fn eq_slot() -> std::sync::MutexGuard<'static, EqSlot> {
+    eq_slot_of(Device::Headset)
+}
+
+/// Have the headset play these gains, or (`None`) go back to the saved
+/// equaliser, or the one found when none is saved. The G935's is Windows'
+/// equaliser for it, heard from the next playback start; the PRO X 2's is
+/// its own, heard at once. Sent only when it changes.
+pub fn preview_eq(device: Device, gains: Option<Vec<f32>>) {
+    let mut slot = eq_slot_of(device);
     if slot.wanted == gains {
         return;
     }
@@ -70,12 +81,12 @@ pub fn preview_eq(gains: Option<Vec<f32>>) {
     }
 }
 
-/// Unregisters the headset worker from equaliser previews when it ends.
-struct EqWorker;
+/// Unregisters a headset worker from equaliser previews when it ends.
+struct EqWorker(Device);
 
 impl Drop for EqWorker {
     fn drop(&mut self) {
-        eq_slot().waker = None;
+        eq_slot_of(self.0).waker = None;
     }
 }
 
@@ -1490,7 +1501,7 @@ fn headset(
     let mut details_read = false;
     let mut handled_said: Option<bool> = None;
     eq_slot().waker = Some(ch.waker());
-    let _eq = EqWorker;
+    let _eq = EqWorker(Device::Headset);
     let link = Link::Headset;
     let dev = RECEIVER;
     let _taken = ClearTaken;
@@ -1754,10 +1765,12 @@ const PROX2_PID: u16 = 0x0AF7;
 /// It tells nobody when its battery changes, so while it is on it is read
 /// at least this often.
 const PROX2_POLL: Duration = Duration::from_secs(5 * 60);
-/// After the headset connects, its features answer only after a moment.
-const PROX2_SETTLE: Duration = Duration::from_secs(1);
+/// After the headset connects, its features answer only after a moment:
+/// the first read is tried this soon, then again every `PROX2_RETRY`.
+const PROX2_SETTLE: Duration = Duration::from_millis(300);
+const PROX2_RETRY: Duration = Duration::from_millis(500);
 /// Reads tried after a connection before giving up until the next one.
-const PROX2_TRIES: u8 = 3;
+const PROX2_TRIES: u8 = 8;
 
 fn start_prox2(
     all: &[HidInfo],
@@ -1886,6 +1899,42 @@ fn prox2_settle(ch: &mut centurion::Channel, h: Target, config: &crate::config::
     }
 }
 
+/// Have the PRO X 2 play `gains` (whole dB per band), or with `None` the
+/// curve it starts with. It goes to the slot that plays, which the headset
+/// forgets when switched off: never to the one stored in its flash. What
+/// was sent is returned, as (Hz, dB) per band, for the details.
+fn prox2_eq(
+    ch: &mut centurion::Channel,
+    h: Target,
+    gains: Option<&[f32]>,
+) -> Result<Vec<(f32, f32)>, CentError> {
+    let i = ch
+        .feature_index(h, centurion::feature::ONBOARD_EQ)?
+        .ok_or_else(|| CentError::Io("no onboard equaliser".into()))?;
+    let startup = onboard_eq::bands(&ch.request(h, i, 1, &[onboard_eq::READ_STARTUP])?);
+    let bands = match gains {
+        Some(g) => onboard_eq::with_gains(&startup, &onboard_eq::whole(g)),
+        None => startup,
+    };
+    ch.request(h, i, 2, &onboard_eq::set_params(onboard_eq::SET_PLAYING, &bands))?;
+    let shown: Vec<String> = bands.iter().map(|b| format!("{:+}", b.db)).collect();
+    info!("PRO X 2: equaliser {} dB", shown.join(" "));
+    Ok(bands.iter().map(|b| (f32::from(b.hz), f32::from(b.db))).collect())
+}
+
+/// The curve playing, as (Hz, dB) per band, without sending anything.
+fn prox2_playing_eq(ch: &mut centurion::Channel, h: Target) -> Option<Vec<(f32, f32)>> {
+    let i = ch.feature_index(h, centurion::feature::ONBOARD_EQ).ok().flatten()?;
+    let p = ch.request(h, i, 1, &[onboard_eq::READ_PLAYING]).ok()?;
+    Some(onboard_eq::bands(&p).iter().map(|b| (f32::from(b.hz), f32::from(b.db))).collect())
+}
+
+/// The curve to play: the settings window's while it edits one, else the
+/// saved one.
+fn prox2_wanted_eq(config: &crate::config::ProX2) -> Option<Vec<f32>> {
+    eq_slot_of(Device::ProX2).wanted.clone().or_else(|| config.equaliser.clone())
+}
+
 /// What the PRO X 2 says about its settings, read once per connection.
 fn prox2_details(ch: &mut centurion::Channel, h: Target) -> super::details::Details {
     use centurion::feature;
@@ -1919,6 +1968,12 @@ fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration, config: cra
     let mut read_at = Some(Instant::now());
     let mut tries = 1u8;
     let mut details_read = false;
+    eq_slot_of(Device::ProX2).waker = Some(ch.waker());
+    let _eq = EqWorker(Device::ProX2);
+    // Something other than the start-up curve may be playing: a worker just
+    // started cannot know what the one before it, or a diagnostic, sent.
+    // Cleared when the headset goes (it comes back on its start-up curve).
+    let mut eq_sent = true;
     loop {
         if read_at.is_some_and(|t| t <= Instant::now()) {
             read_at = None;
@@ -1934,8 +1989,25 @@ fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration, config: cra
                     });
                     if !details_read {
                         details_read = true;
+                        // The equaliser first: it is what is heard.
+                        let wanted = prox2_wanted_eq(&config);
+                        let eq = if wanted.is_some() || eq_sent {
+                            match prox2_eq(&mut ch, h, wanted.as_deref()) {
+                                Ok(b) => {
+                                    eq_sent = wanted.is_some();
+                                    Some(b)
+                                }
+                                Err(e) => {
+                                    warn!("PRO X 2: could not set the equaliser: {e}");
+                                    None
+                                }
+                            }
+                        } else {
+                            prox2_playing_eq(&mut ch, h)
+                        };
                         prox2_settle(&mut ch, h, &config);
-                        let d = prox2_details(&mut ch, h);
+                        let mut d = prox2_details(&mut ch, h);
+                        d.eq = eq;
                         rep.update(link, |s| s.details = d);
                     }
                 }
@@ -1946,7 +2018,7 @@ fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration, config: cra
                 Err(e) if tries > 1 => {
                     debug!("PRO X 2: no reading yet ({e}); trying again");
                     tries -= 1;
-                    read_at = Some(Instant::now() + PROX2_SETTLE * 2);
+                    read_at = Some(Instant::now() + PROX2_RETRY);
                 }
                 Err(CentError::HeadsetOff) => {
                     debug!("PRO X 2: switched off");
@@ -1971,6 +2043,19 @@ fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration, config: cra
             }
             Ok(None) => {}
             Ok(Some(centurion::Event::Control(QUIT))) => return,
+            Ok(Some(centurion::Event::Control(EQ_PREVIEW))) => {
+                let wanted = prox2_wanted_eq(&config);
+                // Nothing to undo if only the start-up curve ever played.
+                if on && (wanted.is_some() || eq_sent) {
+                    match prox2_eq(&mut ch, h, wanted.as_deref()) {
+                        Ok(b) => {
+                            eq_sent = wanted.is_some();
+                            rep.update(link, |s| s.details.eq = Some(b));
+                        }
+                        Err(e) => warn!("PRO X 2: could not set the equaliser: {e}"),
+                    }
+                }
+            }
             // "Read batteries now": also when it looks off, in case the
             // connection was missed.
             Ok(Some(centurion::Event::Control(_))) => {
@@ -1991,6 +2076,7 @@ fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration, config: cra
                         read_at = None;
                         tries = 0;
                         details_read = false;
+                        eq_sent = false;
                         rep.update(link, |s| s.state = State::Sleeping);
                     }
                     None => match centurion::headset_event(&i.data, bridge) {

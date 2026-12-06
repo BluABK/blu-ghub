@@ -844,7 +844,7 @@ impl App {
             let rep = Reporter { shared: self.shared.clone(), hwnd: self.hwnd.0 as isize };
             let headset = self.config.headset.clone();
             let keyboard = keyboard_setup(&self.config);
-            let prox2 = self.config.prox2;
+            let prox2 = self.config.prox2.clone();
             if let Some(w) = devices::start(link, &all, rep, poll, headset, keyboard, prox2) {
                 self.workers.push(w);
             }

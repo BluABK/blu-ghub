@@ -290,7 +290,8 @@ impl Settings {
 impl Drop for Settings {
     fn drop(&mut self) {
         super::devices::preview(None);
-        super::devices::preview_eq(None);
+        super::devices::preview_eq(Device::Headset, None);
+        super::devices::preview_eq(Device::ProX2, None);
         let times: Vec<String> = self.frame_times.iter().map(|t| format!("{t:.1}")).collect();
         tracing::debug!(
             "settings window closed after {:.1} s: {} passes, {} painted (at {} s; asked for \
@@ -383,6 +384,8 @@ impl eframe::App for Settings {
                 }
                 Tab::ProX2 => {
                     self.prox2_tab(ui, &status);
+                    ui.add_space(12.0);
+                    self.prox2_eq(ui, &status);
                     ui.add_space(12.0);
                     self.save_row(ui);
                 }
@@ -931,124 +934,51 @@ impl Settings {
         };
         let freqs: Vec<f32> = bands.iter().map(|b| b.0).collect();
         let found: Vec<f32> = bands.iter().map(|b| b.1).collect();
-        let h = &mut self.draft.headset;
-        ui.horizontal(|ui| {
-            let mut on = h.equaliser.is_some();
-            if ui
-                .checkbox(&mut on, "Set the equaliser")
-                .on_hover_text(
-                    "Drag a point up or down; it is written when let go. Double-click a point \
-                     for 0 dB. Save keeps it. Unticked, it is left as it is.",
-                )
-                .changed()
-            {
-                h.equaliser = on.then(|| found.clone());
-                if !on {
-                    super::devices::preview_eq(None);
-                }
-            }
-            let Some(g) = &mut h.equaliser else { return };
-            use super::eq_presets;
-            let now = eq_presets::matching(g, &freqs, &h.eq_presets);
-            let mut pick: Option<Vec<f32>> = None;
-            egui::ComboBox::from_id_salt("eq-preset")
-                .selected_text(now.as_deref().unwrap_or("Your own curve"))
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    for s in &eq_presets::STANDARD {
-                        let on = now.as_deref() == Some(s.name);
-                        if ui.selectable_label(on, s.name).on_hover_text(s.about).clicked() {
-                            pick = Some(s.gains(&freqs));
-                        }
-                    }
-                    if !h.eq_presets.is_empty() {
-                        ui.separator();
-                    }
-                    for p in &h.eq_presets {
-                        let on = now.as_deref() == Some(p.name.as_str());
-                        if ui.selectable_label(on, &p.name).clicked() {
-                            pick = Some(p.gains.clone());
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("blu-ghub's presets, then your own.");
-            if let Some(p) = pick {
-                *g = p;
-                super::devices::preview_eq(Some(g.clone()));
-            }
-            let own = now.as_ref().filter(|n| !eq_presets::is_standard(n));
-            if self.eq_preset_name.is_none() {
-                if now.is_none()
-                    && ui
-                        .button("Save as preset")
-                        .on_hover_text("Keep this curve by name, in the list beside blu-ghub's.")
-                        .clicked()
-                {
-                    self.eq_preset_name = Some(String::new());
-                }
-                if let Some(name) = own
-                    && ui.button("Delete preset").on_hover_text("Save keeps it deleted.").clicked()
-                {
-                    h.eq_presets.retain(|p| &p.name != name);
-                }
-            }
-        });
-        if let (Some(name), Some(g)) = (&mut self.eq_preset_name, &h.equaliser) {
-            let mut done = false;
-            ui.horizontal(|ui| {
-                ui.label("Preset name");
-                let field = ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
-                if field.gained_focus() || name.is_empty() {
-                    field.request_focus();
-                }
-                let trimmed = name.trim().to_owned();
-                let clash = super::eq_presets::is_standard(&trimmed);
-                let replaces = h.eq_presets.iter().any(|p| p.name.eq_ignore_ascii_case(&trimmed));
-                let ok = !trimmed.is_empty() && !clash;
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui
-                    .add_enabled(ok, egui::Button::new(if replaces { "Replace" } else { "Keep" }))
-                    .clicked()
-                    || (ok && enter)
-                {
-                    h.eq_presets.retain(|p| !p.name.eq_ignore_ascii_case(&trimmed));
-                    h.eq_presets.push(crate::config::EqPreset { name: trimmed, gains: g.clone() });
-                    done = true;
-                } else if ui.button("Cancel").clicked() {
-                    done = true;
-                } else if clash {
-                    ui.label(
-                        egui::RichText::new("That is one of blu-ghub's.")
-                            .color(ui.visuals().warn_fg_color),
-                    );
-                } else {
-                    ui.label(egui::RichText::new("Save keeps it in the config.").weak());
-                }
-            });
-            if done {
-                self.eq_preset_name = None;
-            }
-        }
-        let range = (-12.0, 12.0);
-        match &mut h.equaliser {
-            Some(g) => {
-                g.resize(freqs.len(), 0.0);
-                let r = super::eq_widget::show(ui, &freqs, g, range, 0.5, true, &mut self.eq_drag);
-                if r.settled {
-                    super::devices::preview_eq(Some(g.clone()));
-                }
-            }
-            None => {
-                let mut g = found;
-                super::eq_widget::show(ui, &freqs, &mut g, range, 0.5, false, &mut None);
-            }
-        }
+        let edit = EqEdit {
+            device: Device::Headset,
+            freqs: &freqs,
+            found,
+            gains: &mut self.draft.headset.equaliser,
+            presets: &mut self.draft.headset.eq_presets,
+            step: 0.5,
+            untick: "Unticked, it is left as it is.",
+        };
+        eq_editor(ui, edit, &mut self.eq_drag, &mut self.eq_preset_name);
         ui.label(
             egui::RichText::new(
                 "This is the equaliser in Logitech's audio processing in Windows, which the \
                  headset's sound goes through. A change is heard from the next time playback \
                  starts: stop and play (pausing is not enough).",
+            )
+            .weak(),
+        );
+    }
+
+    /// The PRO X 2's own equaliser.
+    fn prox2_eq(&mut self, ui: &mut egui::Ui, status: &Status) {
+        ui.heading(format!("{} equaliser", Device::ProX2.label()));
+        ui.add_space(4.0);
+        let Some(bands) = status.prox2.details.eq.as_ref() else {
+            ui.label(egui::RichText::new("Its bands are read when the headset connects.").weak());
+            return;
+        };
+        let freqs: Vec<f32> = bands.iter().map(|b| b.0).collect();
+        let found: Vec<f32> = bands.iter().map(|b| b.1).collect();
+        let edit = EqEdit {
+            device: Device::ProX2,
+            freqs: &freqs,
+            found,
+            gains: &mut self.draft.prox2.equaliser,
+            presets: &mut self.draft.prox2.eq_presets,
+            step: 1.0,
+            untick: "Unticked, the headset plays its own curve, the one it starts with.",
+        };
+        eq_editor(ui, edit, &mut self.eq_drag, &mut self.eq_preset_name);
+        ui.label(
+            egui::RichText::new(
+                "The headset's own equaliser, in whole dB, heard at once. It is sent each time \
+                 the headset connects, since it forgets it when switched off; the curve stored \
+                 in the headset is left as it is.",
             )
             .weak(),
         );
@@ -1128,7 +1058,8 @@ impl Settings {
             }
             if ui.add_enabled(changed, egui::Button::new("Undo changes")).clicked() {
                 self.draft = self.saved.clone();
-                super::devices::preview_eq(None);
+                super::devices::preview_eq(Device::Headset, None);
+                super::devices::preview_eq(Device::ProX2, None);
                 self.note = None;
             }
             if ui
@@ -1441,6 +1372,143 @@ fn zone_editor(ui: &mut egui::Ui, id: &str, zone: &mut Option<ZoneLight>, hex: &
             ui.label("Brightness");
             ui.add(egui::Slider::new(&mut z.brightness, 1..=100).suffix(" %"));
         });
+    }
+}
+
+/// An equaliser to edit: a device's bands and gains, and its presets.
+struct EqEdit<'a> {
+    device: Device,
+    freqs: &'a [f32],
+    /// What it has now, shown while unticked and taken when ticked.
+    found: Vec<f32>,
+    gains: &'a mut Option<Vec<f32>>,
+    presets: &'a mut Vec<crate::config::EqPreset>,
+    /// dB per step of a drag and of blu-ghub's presets.
+    step: f32,
+    /// What unticked means, for the hover text.
+    untick: &'static str,
+}
+
+/// The equaliser as a curve with presets; edits are heard as they are
+/// made (on the device `e` names) and kept by Save.
+fn eq_editor(
+    ui: &mut egui::Ui,
+    e: EqEdit<'_>,
+    drag: &mut Option<usize>,
+    naming: &mut Option<String>,
+) {
+    let EqEdit { device, freqs, found, gains, presets, step, untick } = e;
+    ui.horizontal(|ui| {
+        let mut on = gains.is_some();
+        if ui
+            .checkbox(&mut on, "Set the equaliser")
+            .on_hover_text(format!(
+                "Drag a point up or down; it is sent when let go. Double-click a point for \
+                     0 dB. Save keeps it. {untick}"
+            ))
+            .changed()
+        {
+            *gains = on.then(|| found.clone());
+            if !on {
+                super::devices::preview_eq(device, None);
+            }
+        }
+        let Some(g) = &mut *gains else { return };
+        use super::eq_presets;
+        let now = eq_presets::matching(g, freqs, step, presets);
+        let mut pick: Option<Vec<f32>> = None;
+        egui::ComboBox::from_id_salt((device.name(), "eq-preset"))
+            .selected_text(now.as_deref().unwrap_or("Your own curve"))
+            .width(150.0)
+            .show_ui(ui, |ui| {
+                for s in &eq_presets::STANDARD {
+                    let on = now.as_deref() == Some(s.name);
+                    if ui.selectable_label(on, s.name).on_hover_text(s.about).clicked() {
+                        pick = Some(s.gains(freqs, step));
+                    }
+                }
+                if !presets.is_empty() {
+                    ui.separator();
+                }
+                for p in presets.iter() {
+                    let on = now.as_deref() == Some(p.name.as_str());
+                    if ui.selectable_label(on, &p.name).clicked() {
+                        pick = Some(p.gains.clone());
+                    }
+                }
+            })
+            .response
+            .on_hover_text("blu-ghub's presets, then your own.");
+        if let Some(p) = pick {
+            *g = p;
+            super::devices::preview_eq(device, Some(g.clone()));
+        }
+        let own = now.as_ref().filter(|n| !eq_presets::is_standard(n));
+        if naming.is_none() {
+            if now.is_none()
+                && ui
+                    .button("Save as preset")
+                    .on_hover_text("Keep this curve by name, in the list beside blu-ghub's.")
+                    .clicked()
+            {
+                *naming = Some(String::new());
+            }
+            if let Some(name) = own
+                && ui.button("Delete preset").on_hover_text("Save keeps it deleted.").clicked()
+            {
+                presets.retain(|p| &p.name != name);
+            }
+        }
+    });
+    if let (Some(name), Some(g)) = (&mut *naming, &*gains) {
+        let mut done = false;
+        ui.horizontal(|ui| {
+            ui.label("Preset name");
+            let field = ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
+            if field.gained_focus() || name.is_empty() {
+                field.request_focus();
+            }
+            let trimmed = name.trim().to_owned();
+            let clash = super::eq_presets::is_standard(&trimmed);
+            let replaces = presets.iter().any(|p| p.name.eq_ignore_ascii_case(&trimmed));
+            let ok = !trimmed.is_empty() && !clash;
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui
+                .add_enabled(ok, egui::Button::new(if replaces { "Replace" } else { "Keep" }))
+                .clicked()
+                || (ok && enter)
+            {
+                presets.retain(|p| !p.name.eq_ignore_ascii_case(&trimmed));
+                presets.push(crate::config::EqPreset { name: trimmed, gains: g.clone() });
+                done = true;
+            } else if ui.button("Cancel").clicked() {
+                done = true;
+            } else if clash {
+                ui.label(
+                    egui::RichText::new("That is one of blu-ghub's.")
+                        .color(ui.visuals().warn_fg_color),
+                );
+            } else {
+                ui.label(egui::RichText::new("Save keeps it in the config.").weak());
+            }
+        });
+        if done {
+            *naming = None;
+        }
+    }
+    let range = (-12.0, 12.0);
+    match &mut *gains {
+        Some(g) => {
+            g.resize(freqs.len(), 0.0);
+            let r = super::eq_widget::show(ui, freqs, g, range, step, true, drag);
+            if r.settled {
+                super::devices::preview_eq(device, Some(g.clone()));
+            }
+        }
+        None => {
+            let mut g = found;
+            super::eq_widget::show(ui, freqs, &mut g, range, step, false, &mut None);
+        }
     }
 }
 

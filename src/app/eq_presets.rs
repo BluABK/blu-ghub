@@ -77,9 +77,9 @@ pub const STANDARD: [Standard; 7] = [
 ];
 
 impl Standard {
-    /// The curve's gain at each of `freqs`, to 0.5 dB.
-    pub fn gains(&self, freqs: &[f32]) -> Vec<f32> {
-        freqs.iter().map(|&hz| (at(self.points, hz) * 2.0).round() / 2.0 + 0.0).collect()
+    /// The curve's gain at each of `freqs`, to the nearest `step` dB.
+    pub fn gains(&self, freqs: &[f32], step: f32) -> Vec<f32> {
+        freqs.iter().map(|&hz| (at(self.points, hz) / step).round() * step + 0.0).collect()
     }
 }
 
@@ -98,15 +98,15 @@ fn at(points: &[(f32, f32)], hz: f32) -> f32 {
     last.1
 }
 
-/// The name of the preset `gains` is, if any: blu-ghub's first, then the
-/// user's.
-pub fn matching(gains: &[f32], freqs: &[f32], custom: &[EqPreset]) -> Option<String> {
+/// The name of the preset `gains` is, if any: blu-ghub's first (in steps of
+/// `step` dB), then the user's.
+pub fn matching(gains: &[f32], freqs: &[f32], step: f32, custom: &[EqPreset]) -> Option<String> {
     let same = |other: &[f32]| {
         other.len() == gains.len() && other.iter().zip(gains).all(|(a, b)| (a - b).abs() < 0.01)
     };
     STANDARD
         .iter()
-        .find(|s| same(&s.gains(freqs)))
+        .find(|s| same(&s.gains(freqs, step)))
         .map(|s| s.name.to_owned())
         .or_else(|| custom.iter().find(|p| same(&p.gains)).map(|p| p.name.clone()))
 }
@@ -127,16 +127,19 @@ mod tests {
     #[test]
     fn curves_fit_any_bands_in_half_db_steps() {
         for s in &STANDARD {
-            let g = s.gains(&FREQS);
+            let g = s.gains(&FREQS, 0.5);
             assert_eq!(g.len(), FREQS.len());
             for x in g {
                 assert!((-12.0..=12.0).contains(&x), "{}: {x}", s.name);
                 assert_eq!((x * 2.0).fract(), 0.0, "{}: {x}", s.name);
             }
         }
-        assert!(STANDARD[0].gains(&FREQS).iter().all(|g| *g == 0.0));
+        assert!(STANDARD[0].gains(&FREQS, 0.5).iter().all(|g| *g == 0.0));
+        for s in &STANDARD {
+            assert!(s.gains(&FREQS, 1.0).iter().all(|g| g.fract() == 0.0), "{}", s.name);
+        }
         // Bass boost: up at the bottom, level from 800 Hz.
-        let bass = STANDARD[1].gains(&FREQS);
+        let bass = STANDARD[1].gains(&FREQS, 0.5);
         assert_eq!(bass[0], 6.0);
         assert_eq!(bass[9], 0.0);
         // Half way between 50 and 150 Hz on a log scale is about 87 Hz.
@@ -146,13 +149,15 @@ mod tests {
     #[test]
     fn presets_are_recognised_by_their_gains() {
         let custom = [EqPreset { name: "Mine".into(), gains: vec![1.0; 10] }];
-        assert_eq!(matching(&[0.0; 10], &FREQS, &custom).as_deref(), Some("Flat"));
-        assert_eq!(matching(&[1.0; 10], &FREQS, &custom).as_deref(), Some("Mine"));
-        assert_eq!(matching(&[2.0; 10], &FREQS, &custom), None);
-        assert_eq!(
-            matching(&STANDARD[4].gains(&FREQS), &FREQS, &custom).as_deref(),
-            Some("V-shape")
-        );
+        assert_eq!(matching(&[0.0; 10], &FREQS, 0.5, &custom).as_deref(), Some("Flat"));
+        assert_eq!(matching(&[1.0; 10], &FREQS, 0.5, &custom).as_deref(), Some("Mine"));
+        assert_eq!(matching(&[2.0; 10], &FREQS, 0.5, &custom), None);
+        for step in [0.5, 1.0] {
+            assert_eq!(
+                matching(&STANDARD[4].gains(&FREQS, step), &FREQS, step, &custom).as_deref(),
+                Some("V-shape")
+            );
+        }
         assert!(is_standard(" flat "));
         assert!(!is_standard("Mine"));
     }

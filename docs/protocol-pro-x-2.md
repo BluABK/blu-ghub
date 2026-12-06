@@ -83,7 +83,7 @@ ONBOARD_EQ (0x0636) v1. No MIC_MUTE (0x0601).
 | SIDETONE 0x0604 (v1) | fn0 | `[microphones, microphone id, level 0-100]` |
 | MIC_SNR 0x0602 | fn0 | one byte; meaning not yet known |
 | ONBOARD_EQ 0x0636 | fn0 | info: `[flags, ?, min dB, max dB, bands, ?]`; probe `80 18 F4 0C 05 00`: 0x80 an onboard equaliser, -12 to +12 dB, 5 bands |
-| ONBOARD_EQ 0x0636 | fn1 `[slot]` | `[slot, n, n × (Hz hi, Hz lo, dB, q)]`; slot 0x00 the one playing, 0x80 the stored one. Probe: bands at 80, 240, 750, 2200 and 6600 Hz. |
+| ONBOARD_EQ 0x0636 | fn1 `[slot]` | `[slot, n, n × (Hz hi, Hz lo, dB, q)]`; 0x00 the curve it starts with, 0x80 the one playing (see below). Probe: bands at 80, 240, 750, 2200 and 6600 Hz. |
 
 DEVICE_NAME fn0 answered with the headset's error 0x0B, with and without an
 offset. DEVICE_INFO fn0 and fn1 answered the same bytes as the dongle's.
@@ -104,7 +104,53 @@ tray app's log), so the headset stores them: a setting it already holds is
 not written again. After a sidetone set the headset also sends, by itself,
 a SIDETONE fn0 message `[01, 00, level]`; an auto-off set sends nothing.
 
-## Not yet used
+## The equaliser: ONBOARD_EQ fn2
 
-- ONBOARD_EQ fn2 sets an equaliser as filter coefficients (a payload of 256
-  bytes, so several frames). Slot 0x80 is stored in the headset's flash.
+fn2 sets a slot's curve: the band list as fn1 reads it, then the filters
+themselves, which the host works out (the headset does not filter from the
+gains). Its parameters, 33 + 44 × bands bytes (253 for 5), make the bridged
+message 256 bytes long, so it goes in five frames:
+
+```text
+[slot, n, n × (Hz hi, Hz lo, dB, q)]
+[05, 5A, rest lo, rest hi]          rest: the bytes after these four
+[03, 0E, 00, 02, 00, 00, 00]        02: two sections follow
+section: [type, 00, words lo, words hi]   type 1 playback at 48 kHz, 2 the microphone path at 16 kHz
+         16-bit words, little-endian: n; per band b0 b1 b2 a1 a2; the rescale
+```
+
+- Each band is the RBJ cookbook's peaking filter at the section's sample
+  rate, with Q the band's q byte (2 is Q 2.0), normalised by a0; a1 and a2
+  as they come out, not negated.
+- b0, b2 and a2 are Q1.31, b1 and a1 Q2.30, the rescale Q5.27. Each value
+  has its low byte cleared and is sent as two words, the high one first
+  (0x12345600 is `34 12 00 56`).
+- The b coefficients are divided by the rescale, max(1, the largest |b0|) ×
+  1.19, so none overflows; the headset multiplies it back.
+- The rescale's format: HeadsetControl and Solaar send it as Q6.26. On
+  this headset that plays every curve, flat too, about 6 dB quieter than
+  its own at power-on; sent as Q5.27 (twice the value), a flat curve plays
+  as loud as power-on (by ear, A/B with `prox2-eq --rescale-field 2`).
+- The headset answers with no data.
+- Heard on the headset (`BluGHub-diag prox2-eq`): a cut of 12 dB at 2200
+  and 6600 Hz muffles it. With the rescale as Q6.26, a bass boost of 8 dB
+  sounded like the volume halved rather than more bass: the 6 dB lost on
+  top of the boost's own headroom.
+- A set to 0x00 is forgotten at a power cycle: the headset comes back with
+  the curve it starts with. blu-ghub only ever sets 0x00, at every connect;
+  Solaar sets 0x80 to store a curve in flash, which blu-ghub never does.
+
+The reads do not mirror the sets (checked by reading both after each set):
+
+| After setting 0x00 to | fn1 0x00 reads | fn1 0x80 reads |
+|---|---|---|
+| a cut at 6600 Hz | flat | the cut |
+| flat | flat | flat |
+| (a power cycle) | flat | flat |
+
+So 0x80 reads the curve playing, the last one set until the headset is
+switched off, and 0x00 the one it starts with, which no set to 0x00
+changes.
+
+Worked out from what HeadsetControl and Solaar found (their findings, not
+their code).

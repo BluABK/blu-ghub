@@ -57,7 +57,7 @@ their details;
 the low-battery warning, how often batteries are read, how long logs are
 kept, Start with Windows), the G915's *G-keys* and *layout* (below),
 *Macros*, the *G935* (buttons, sound, lighting) and the *PRO X 2* (sidetone,
-auto-off). Save applies them at
+auto-off, its own equaliser). Save applies them at
 once. The keyboard's settings are applied
 in place, sending only what changed (new colours repaint those keys, new
 G-key actions send nothing); a changed headset button hands the headset's
@@ -237,6 +237,7 @@ level = 20                   # 0-100
 [prox2]                      # the PRO X 2; each left out: the headset's own
 sidetone = 15                # 0-100, or { on = false, level = 15 }
 auto_off_minutes = 20        # without sound; 0 never
+equaliser = [3.0, 1.0, 0.0, -1.0, 2.0]   # whole dB, 80 Hz up; sent at every connect
 
 [[headset.eq_presets]]       # your own equaliser presets, beside blu-ghub's
 name = "Late night"
@@ -367,6 +368,7 @@ A console program. `caps`, `keys` and `sniff` send nothing to any device;
 | `BluGHub-diag sniff [--minutes N] [--headset-all]` | Passive capture of the HID++ traffic from the receiver and the headset: notifications, and replies to whatever other program is talking to them. `--headset-all` also listens to the headset's other collections (volume wheel, telephony, its vendor channel) and names what their reports carry from their own descriptors. |
 | `BluGHub-diag probe` | Asks the receiver, keyboard and headset what they are and support: feature table, name, firmware, battery, on-board profile mode, lighting zones and effects. Only "get" requests. |
 | `BluGHub-diag prox2-probe [--seconds N]` | Asks the PRO X 2's dongle and headset what they support (feature tables, battery, auto-off, sidetone, equaliser), then logs what they send by themselves for N seconds (30 by default). Only read requests; never the serial number. |
+| `BluGHub-diag prox2-eq [G1 .. G5]` | Reads the PRO X 2's onboard equaliser (the curve playing and the one it starts with). With five gains (whole dB, -12 to 12, 80 Hz up) it asks first, sets the curve playing (until the headset is switched off), and switches between it and the earlier one on Enter to compare; Q puts the earlier one back. Nothing is stored in the headset's flash. |
 | `BluGHub-diag dump-onboard` | Reads the keyboard's on-board profile memory into one file per sector, with checksums: the backup to have before anything is ever written there. |
 
 ### Changing the keyboard's on-board G-keys

@@ -25,6 +25,9 @@ fn usage() -> &'static str {
      BluGHub-diag light-test [--claim]       paint Escape red over the stored layout\n\n\
      The keyboard's lighting timers (reads; set asks first):\n  \
      BluGHub-diag power-config [set IDLE SLEEP]   dim and lights-off, in seconds\n\n\
+     The PRO X 2's onboard equaliser (reads; with gains, asks first, sets the slot\n\
+     that plays and puts the earlier one back on Enter; nothing stored in flash):\n  \
+     BluGHub-diag prox2-eq [G1 .. G5]        whole dB, -12 to 12, 80 Hz up\n\n\
      The headset's sound in Windows (Logitech's audio processing; nothing sent to it):\n  \
      BluGHub-diag apo-eq [set G1 .. G10 | restore FILE]   its equaliser\n\n\
      The keyboard's mode (asks before switching; switches back on Enter):\n  \
@@ -49,6 +52,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut minutes = None;
     let mut seconds = 30;
+    let mut rescale_field = 1.0f64;
     let mut echo = false;
     let mut headset_all = false;
     let mut claim = false;
@@ -68,6 +72,11 @@ fn main() -> Result<()> {
                 let Some(v) = it.next() else { bail!("--seconds needs a number\n\n{}", usage()) };
                 seconds = v.parse::<u64>().map_err(|_| anyhow::anyhow!("bad --seconds: {v}"))?;
             }
+            "--rescale-field" => {
+                let Some(v) = it.next() else { bail!("--rescale-field needs a number") };
+                rescale_field =
+                    v.parse::<f64>().map_err(|_| anyhow::anyhow!("bad --rescale-field: {v}"))?;
+            }
             "--echo" => echo = true,
             "--headset-all" => headset_all = true,
             "--claim" => claim = true,
@@ -85,6 +94,7 @@ fn main() -> Result<()> {
         ["caps"] => blu_ghub::diag::caps::run(),
         ["probe"] => blu_ghub::diag::probe::run(),
         ["prox2-probe"] => blu_ghub::diag::prox2::run(seconds),
+        ["prox2-eq", gains @ ..] => blu_ghub::diag::prox2::eq(gains, rescale_field),
         ["dump-onboard"] => blu_ghub::diag::onboard::dump(),
         ["write-test", sector] => blu_ghub::diag::onboard::write_test(parse_sector(sector)?),
         ["set-gkeys", sector, assignments @ ..] => {
