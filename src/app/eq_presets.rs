@@ -12,7 +12,7 @@ pub struct Standard {
     points: &'static [(f32, f32)],
 }
 
-pub const STANDARD: [Standard; 7] = [
+pub const STANDARD: [Standard; 13] = [
     Standard { name: "Flat", about: "Every band at 0 dB: the sound as it comes.", points: &[] },
     Standard {
         name: "Bass boost",
@@ -20,20 +20,37 @@ pub const STANDARD: [Standard; 7] = [
         points: &[(50.0, 6.0), (150.0, 4.0), (400.0, 1.0), (800.0, 0.0)],
     },
     Standard {
+        name: "Deep bass",
+        about: "Only the lowest octave up: sub-bass for electronic music and hip-hop, \
+                without the boom of the upper bass.",
+        points: &[(40.0, 6.0), (80.0, 5.0), (150.0, 2.0), (300.0, 0.0)],
+    },
+    Standard {
+        name: "Less bass",
+        about: "Lows down, for bass-heavy recordings or when the low end booms. A cut \
+                costs no loudness.",
+        points: &[(50.0, -4.0), (150.0, -2.5), (400.0, -0.5), (800.0, 0.0)],
+    },
+    Standard {
         name: "Treble boost",
         about: "Brighter: more presence, treble and air.",
         points: &[(1500.0, 0.0), (4000.0, 2.0), (8000.0, 4.0), (12000.0, 5.0)],
     },
     Standard {
-        name: "Voice",
-        about: "Speech forward: less rumble, more of the mids where words are.",
+        name: "Less treble",
+        about: "Takes the edge off bright or harsh recordings and sharp S sounds.",
+        points: &[(2000.0, 0.0), (4000.0, -1.5), (8000.0, -3.0), (12000.0, -4.0)],
+    },
+    Standard {
+        name: "Warm",
+        about: "Fuller lows and gentler treble: relaxed, for long listening.",
         points: &[
-            (50.0, -3.0),
-            (250.0, 0.0),
-            (1000.0, 2.0),
-            (2500.0, 3.0),
-            (5000.0, 2.0),
-            (10000.0, 0.0),
+            (50.0, 3.0),
+            (200.0, 2.0),
+            (600.0, 0.0),
+            (3000.0, 0.0),
+            (6000.0, -1.5),
+            (12000.0, -2.5),
         ],
     },
     Standard {
@@ -47,6 +64,43 @@ pub const STANDARD: [Standard; 7] = [
             (3000.0, 0.0),
             (7000.0, 3.0),
             (12000.0, 4.0),
+        ],
+    },
+    Standard {
+        name: "U-shape",
+        about: "Lows and highs up as in V-shape, the mids left alone so voices stay \
+                forward. Good at low volume, where the ear hears less of both ends.",
+        points: &[
+            (50.0, 5.0),
+            (150.0, 3.0),
+            (500.0, 0.0),
+            (3000.0, 0.0),
+            (7000.0, 3.0),
+            (12000.0, 4.0),
+        ],
+    },
+    Standard {
+        name: "Acoustic",
+        about: "A light touch: a little warmth and air, for acoustic and classical music.",
+        points: &[
+            (60.0, 1.5),
+            (200.0, 1.0),
+            (500.0, 0.0),
+            (4000.0, 0.0),
+            (10000.0, 1.5),
+            (16000.0, 2.0),
+        ],
+    },
+    Standard {
+        name: "Voice",
+        about: "Speech forward: less rumble, more of the mids where words are.",
+        points: &[
+            (50.0, -3.0),
+            (250.0, 0.0),
+            (1000.0, 2.0),
+            (2500.0, 3.0),
+            (5000.0, 2.0),
+            (10000.0, 0.0),
         ],
     },
     Standard {
@@ -123,6 +177,12 @@ mod tests {
     // Invented bands, not any device's.
     const FREQS: [f32; 10] =
         [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+    /// The PRO X 2's five, as it lists them.
+    const PRO_X_2: [f32; 5] = [80.0, 240.0, 750.0, 2200.0, 6600.0];
+
+    fn named(name: &str) -> &'static Standard {
+        STANDARD.iter().find(|s| s.name == name).expect(name)
+    }
 
     #[test]
     fn curves_fit_any_bands_in_half_db_steps() {
@@ -139,11 +199,46 @@ mod tests {
             assert!(s.gains(&FREQS, 1.0).iter().all(|g| g.fract() == 0.0), "{}", s.name);
         }
         // Bass boost: up at the bottom, level from 800 Hz.
-        let bass = STANDARD[1].gains(&FREQS, 0.5);
+        let bass = named("Bass boost").gains(&FREQS, 0.5);
         assert_eq!(bass[0], 6.0);
         assert_eq!(bass[9], 0.0);
         // Half way between 50 and 150 Hz on a log scale is about 87 Hz.
-        assert!((at(STANDARD[1].points, 86.6) - 5.0).abs() < 0.01);
+        assert!((at(named("Bass boost").points, 86.6) - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn no_two_presets_give_the_same_curve() {
+        // Else picking one would show the other's name.
+        for (freqs, step) in [(&FREQS[..], 0.5), (&FREQS[..], 1.0), (&PRO_X_2[..], 1.0)] {
+            for (i, a) in STANDARD.iter().enumerate() {
+                for b in &STANDARD[i + 1..] {
+                    assert_ne!(
+                        a.gains(freqs, step),
+                        b.gains(freqs, step),
+                        "{} and {} at {step} dB",
+                        a.name,
+                        b.name
+                    );
+                }
+                assert!(
+                    STANDARD.iter().filter(|s| s.name.eq_ignore_ascii_case(a.name)).count() == 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_music_presets_on_the_pro_x_2() {
+        let on = |n| named(n).gains(&PRO_X_2, 1.0);
+        assert_eq!(on("V-shape"), [4.0, 2.0, -1.0, -1.0, 3.0]);
+        // The same ends, the mids left alone.
+        assert_eq!(on("U-shape"), [4.0, 2.0, 0.0, 0.0, 3.0]);
+        assert_eq!(on("Deep bass"), [5.0, 1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(on("Bass boost"), [5.0, 3.0, 0.0, 0.0, 0.0]);
+        // Cuts only: no loudness lost.
+        for n in ["Less bass", "Less treble"] {
+            assert!(on(n).iter().all(|g| *g <= 0.0), "{n}");
+        }
     }
 
     #[test]
@@ -154,7 +249,7 @@ mod tests {
         assert_eq!(matching(&[2.0; 10], &FREQS, 0.5, &custom), None);
         for step in [0.5, 1.0] {
             assert_eq!(
-                matching(&STANDARD[4].gains(&FREQS, step), &FREQS, step, &custom).as_deref(),
+                matching(&named("V-shape").gains(&FREQS, step), &FREQS, step, &custom).as_deref(),
                 Some("V-shape")
             );
         }

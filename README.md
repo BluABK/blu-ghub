@@ -94,8 +94,10 @@ rights; `BluGHub-diag apo-eq` shows it, and can set and restore it.
 
 Under the bands is what part of the sound each is (sub-bass, bass, low
 mids, mids, high mids, presence, treble, air); hovering a band says what is
-heard there. The preset list has blu-ghub's own curves (Flat, Bass boost,
-Treble boost, Voice, V-shape, Cinema, Footsteps) and yours: *Save as
+heard there. The preset list has blu-ghub's own curves (Flat; Bass boost,
+Deep bass, Less bass, Treble boost, Less treble; Warm, V-shape, U-shape,
+Acoustic; Voice, Cinema, Footsteps; hovering one says what it is for) and
+yours: *Save as
 preset* names the curve shown, and Save keeps it under
 `[[headset.eq_presets]]` (see the example below).
 
