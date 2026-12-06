@@ -89,9 +89,22 @@ DEVICE_NAME fn0 answered with the headset's error 0x0B, with and without an
 offset. DEVICE_INFO fn0 and fn1 answered the same bytes as the dongle's.
 The serial number (DEVICE_INFO fn2) is never asked for.
 
+## What blu-ghub sets
+
+Each only when configured, when the headset connects, and only if a read
+shows another value; then it reads it back.
+
+| Feature | Function | Params |
+|---|---|---|
+| SIDETONE 0x0604 (v1) | fn1 | `[microphone id, level 0-100]`, the id as fn0 named it |
+| AUTO_SLEEP 0x0108 | fn1 | `[minutes]`, as fn0 reads it; 0 is accepted and read back, and is taken to mean never |
+
+Both were set, read back and still held after a power cycle (probe and the
+tray app's log), so the headset stores them: a setting it already holds is
+not written again. After a sidetone set the headset also sends, by itself,
+a SIDETONE fn0 message `[01, 00, level]`; an auto-off set sends nothing.
+
 ## Not yet used
 
-- SIDETONE fn1 `[0x01, level]` sets the level (version 1).
 - ONBOARD_EQ fn2 sets an equaliser as filter coefficients (a payload of 256
   bytes, so several frames). Slot 0x80 is stored in the headset's flash.
-- Whether the sidetone and auto-off settings survive a power cycle.

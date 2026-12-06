@@ -593,12 +593,13 @@ pub fn start(
     poll: Duration,
     headset_config: crate::config::Headset,
     keyboard_setup: KeyboardSetup,
+    prox2_config: crate::config::ProX2,
 ) -> Option<Worker> {
     let (pid, label) = match link {
         Link::KeyboardReceiver => (0xC547, "G915 receiver"),
         Link::KeyboardCable => (0xC33E, "G915 cable"),
         Link::Headset => (0x0A87, "G935"),
-        Link::ProX2 => return start_prox2(all, rep, poll),
+        Link::ProX2 => return start_prox2(all, rep, poll, prox2_config),
     };
     let groups = hidpp::hidpp_groups(all, pid);
     let only_one = groups.len() == 1;
@@ -1758,7 +1759,12 @@ const PROX2_SETTLE: Duration = Duration::from_secs(1);
 /// Reads tried after a connection before giving up until the next one.
 const PROX2_TRIES: u8 = 3;
 
-fn start_prox2(all: &[HidInfo], rep: Reporter, poll: Duration) -> Option<Worker> {
+fn start_prox2(
+    all: &[HidInfo],
+    rep: Reporter,
+    poll: Duration,
+    config: crate::config::ProX2,
+) -> Option<Worker> {
     let info = centurion::collection(all, PROX2_PID)?;
     let ch = match centurion::Channel::open(info) {
         Ok(c) => c,
@@ -1775,7 +1781,7 @@ fn start_prox2(all: &[HidInfo], rep: Reporter, poll: Duration) -> Option<Worker>
         .name(format!("worker-{}", link.label()))
         .spawn(move || {
             info!("{}: worker started", link.label());
-            prox2(ch, &rep, poll.min(PROX2_POLL));
+            prox2(ch, &rep, poll.min(PROX2_POLL), config);
             rep.update(link, |s| s.state = State::Absent);
             info!("{}: worker stopped", link.label());
             done.store(true, Ordering::SeqCst);
@@ -1809,6 +1815,77 @@ fn prox2_battery(
     battery::from_prox2(&p).ok_or_else(|| CentError::Io(format!("bad battery reply {p:02X?}")))
 }
 
+/// SIDETONE (v1) fn0 reads `[microphones, microphone id, level]`.
+fn sidetone_level(p: &[u8]) -> Option<u8> {
+    p.get(2).copied()
+}
+
+/// SIDETONE (v1) fn1 sets `[microphone id, level]`, for the microphone the
+/// read named.
+fn sidetone_params(read: &[u8], level: u8) -> Vec<u8> {
+    vec![read.get(1).copied().unwrap_or(1), level]
+}
+
+/// AUTO_SLEEP fn0 reads `[minutes]`.
+fn auto_off_minutes(p: &[u8]) -> Option<u8> {
+    p.first().copied()
+}
+
+/// AUTO_SLEEP fn1 sets `[minutes]`.
+fn auto_off_params(_read: &[u8], minutes: u8) -> Vec<u8> {
+    vec![minutes]
+}
+
+/// Make one of the PRO X 2's settings `want`: read it (fn0), and only if it
+/// holds another value set it (fn1) and read it back. Whether the headset
+/// keeps these through a power cycle is not known; reading first means a
+/// setting it keeps is written once, not at every connect.
+fn prox2_set(
+    ch: &mut centurion::Channel,
+    h: Target,
+    id: u16,
+    want: u8,
+    value: fn(&[u8]) -> Option<u8>,
+    params: fn(&[u8], u8) -> Vec<u8>,
+) {
+    let name = centurion::feature::name(id);
+    let i = match ch.feature_index(h, id) {
+        Ok(Some(i)) => i,
+        Ok(None) => return warn!("PRO X 2: no {name} feature"),
+        Err(e) => return warn!("PRO X 2: {name}: {e}"),
+    };
+    let now = match ch.request(h, i, 0, &[]) {
+        Ok(p) => p,
+        Err(e) => return warn!("PRO X 2: reading {name}: {e}"),
+    };
+    let was = value(&now);
+    if was == Some(want) {
+        return debug!("PRO X 2: {name} already {want}");
+    }
+    if let Err(e) = ch.request(h, i, 1, &params(&now, want)) {
+        return warn!("PRO X 2: setting {name} to {want}: {e}");
+    }
+    match ch.request(h, i, 0, &[]).ok().as_deref().and_then(value) {
+        Some(v) if v == want => info!("PRO X 2: {name} {} -> {want}", fmt_opt(was)),
+        other => warn!("PRO X 2: {name} set to {want}, but reads {}", fmt_opt(other)),
+    }
+}
+
+fn fmt_opt(v: Option<u8>) -> String {
+    v.map_or("?".into(), |v| v.to_string())
+}
+
+/// Send the configured settings the headset does not already hold.
+fn prox2_settle(ch: &mut centurion::Channel, h: Target, config: &crate::config::ProX2) {
+    use centurion::feature;
+    if let Some(level) = config.sidetone.map(|s| s.applied()) {
+        prox2_set(ch, h, feature::SIDETONE, level, sidetone_level, sidetone_params);
+    }
+    if let Some(m) = config.auto_off_minutes {
+        prox2_set(ch, h, feature::AUTO_SLEEP, m, auto_off_minutes, auto_off_params);
+    }
+}
+
 /// What the PRO X 2 says about its settings, read once per connection.
 fn prox2_details(ch: &mut centurion::Channel, h: Target) -> super::details::Details {
     use centurion::feature;
@@ -1817,16 +1894,15 @@ fn prox2_details(ch: &mut centurion::Channel, h: Target) -> super::details::Deta
         let i = ch.feature_index(h, id).ok().flatten()?;
         ch.request(h, i, 0, &[]).map_err(|e| debug!("PRO X 2: {}: {e}", feature::name(id))).ok()
     };
-    // [microphones, microphone id, level], the first microphone's.
-    d.sidetone = read(ch, feature::SIDETONE).and_then(|p| p.get(2).copied());
-    d.auto_off_minutes = read(ch, feature::AUTO_SLEEP).and_then(|p| p.first().copied());
+    d.sidetone = read(ch, feature::SIDETONE).as_deref().and_then(sidetone_level);
+    d.auto_off_minutes = read(ch, feature::AUTO_SLEEP).as_deref().and_then(auto_off_minutes);
     d
 }
 
 /// The PRO X 2's worker. The dongle says when the headset connects and
 /// goes; the battery is read then, and while it is on every `poll`. While
 /// it is off nothing is sent.
-fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration) {
+fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration, config: crate::config::ProX2) {
     let link = Link::ProX2;
     let h = match ch.headset() {
         Ok(h) => h,
@@ -1858,6 +1934,7 @@ fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration) {
                     });
                     if !details_read {
                         details_read = true;
+                        prox2_settle(&mut ch, h, &config);
                         let d = prox2_details(&mut ch, h);
                         rep.update(link, |s| s.details = d);
                     }
@@ -2080,6 +2157,16 @@ mod tests {
         s.keyboard_receiver.state = State::Sleeping;
         s.prox2.state = State::Connected;
         assert_eq!(s.listed(), [Device::Keyboard, Device::ProX2]);
+    }
+
+    #[test]
+    fn the_pro_x_2s_settings_read_and_set_as_the_headset_lays_them_out() {
+        // Invented: one microphone, id 1, sidetone 35; auto-off 20 minutes.
+        assert_eq!(sidetone_level(&[0x01, 0x01, 0x23]), Some(35));
+        assert_eq!(sidetone_params(&[0x01, 0x01, 0x23], 60), [0x01, 60]);
+        assert_eq!(sidetone_level(&[0x01]), None);
+        assert_eq!(auto_off_minutes(&[0x14]), Some(20));
+        assert_eq!(auto_off_params(&[0x14], 45), [45]);
     }
 
     #[test]

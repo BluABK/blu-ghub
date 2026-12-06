@@ -56,7 +56,8 @@ in, side by side: state, battery, voltage, the time of the reading, and
 their details;
 the low-battery warning, how often batteries are read, how long logs are
 kept, Start with Windows), the G915's *G-keys* and *layout* (below),
-*Macros*, and the *G935* (buttons, sound, lighting). Save applies them at
+*Macros*, the *G935* (buttons, sound, lighting) and the *PRO X 2* (sidetone,
+auto-off). Save applies them at
 once. The keyboard's settings are applied
 in place, sending only what changed (new colours repaint those keys, new
 G-key actions send nothing); a changed headset button hands the headset's
@@ -232,6 +233,10 @@ effect = "off"
 [headset.sidetone]           # set at each power-on; left out: the headset's own
 on = true                    # false: off (0), the level kept
 level = 20                   # 0-100
+
+[prox2]                      # the PRO X 2; each left out: the headset's own
+sidetone = 15                # 0-100, or { on = false, level = 15 }
+auto_off_minutes = 20        # without sound; 0 never
 
 [[headset.eq_presets]]       # your own equaliser presets, beside blu-ghub's
 name = "Late night"

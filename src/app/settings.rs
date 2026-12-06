@@ -343,6 +343,7 @@ impl eframe::App for Settings {
                 ui.selectable_value(&mut self.tab, Tab::Layout, format!("{kb} layout"));
                 ui.selectable_value(&mut self.tab, Tab::Macros, "Macros");
                 ui.selectable_value(&mut self.tab, Tab::Headset, Device::Headset.label());
+                ui.selectable_value(&mut self.tab, Tab::ProX2, Device::ProX2.label());
             });
             if self.tab == Tab::Layout && before != Tab::Layout {
                 // Room for the keyboard drawing.
@@ -377,6 +378,11 @@ impl eframe::App for Settings {
                     });
                     ui.add_space(12.0);
                     self.headset_eq(ui, &status);
+                    ui.add_space(12.0);
+                    self.save_row(ui);
+                }
+                Tab::ProX2 => {
+                    self.prox2_tab(ui, &status);
                     ui.add_space(12.0);
                     self.save_row(ui);
                 }
@@ -420,6 +426,7 @@ enum Tab {
     Layout,
     Macros,
     Headset,
+    ProX2,
 }
 
 impl Settings {
@@ -850,27 +857,60 @@ impl Settings {
     fn headset_sound(&mut self, ui: &mut egui::Ui) {
         ui.heading(format!("{} sound", Device::Headset.label()));
         ui.add_space(4.0);
-        let h = &mut self.draft.headset;
+        sidetone_row(ui, &mut self.draft.headset.sidetone);
+    }
+
+    /// The PRO X 2's settings, sent when it connects.
+    fn prox2_tab(&mut self, ui: &mut egui::Ui, status: &Status) {
+        use crate::config::ProX2;
+        ui.heading(format!("{} sound", Device::ProX2.label()));
+        ui.add_space(4.0);
+        let p = &mut self.draft.prox2;
+        sidetone_row(ui, &mut p.sidetone);
         ui.horizontal(|ui| {
-            let mut on = h.sidetone.is_some_and(|s| s.on);
+            let mut on = p.auto_off_minutes.is_some();
             if ui
-                .checkbox(&mut on, "Sidetone")
+                .checkbox(&mut on, "Turn off after")
                 .on_hover_text(
-                    "How much of your own voice the headset plays back, set each time it \
-                     switches on. Unticked: off (0); the level is kept for when it is ticked \
-                     again.",
+                    "How long the headset waits without sound before it turns itself off, set \
+                     when it connects. Unticked: whatever the headset is set to.",
                 )
                 .changed()
             {
-                match &mut h.sidetone {
-                    Some(s) => s.on = on,
-                    None => h.sidetone = Some(Sidetone { on, level: 0 }),
-                }
+                p.auto_off_minutes =
+                    on.then(|| status.prox2.details.auto_off_minutes.unwrap_or(ProX2::AUTO_OFF[5]));
             }
-            if let Some(s) = &mut h.sidetone {
-                ui.add_enabled(s.on, egui::Slider::new(&mut s.level, 0..=100));
+            if let Some(m) = &mut p.auto_off_minutes {
+                let name = |m: u8| if m == 0 { "never".to_owned() } else { format!("{m} min") };
+                egui::ComboBox::from_id_salt("prox2-auto-off").selected_text(name(*m)).show_ui(
+                    ui,
+                    |ui| {
+                        for v in ProX2::AUTO_OFF {
+                            ui.selectable_value(m, v, name(v));
+                        }
+                    },
+                );
+                ui.label("without sound");
             }
         });
+        ui.add_space(6.0);
+        let d = &status.prox2.details;
+        let now = match (status.prox2.state.clone(), d.sidetone, d.auto_off_minutes) {
+            (State::Absent, ..) => "Its dongle is not plugged in.".to_owned(),
+            (_, Some(s), Some(m)) => format!(
+                "The headset has: sidetone {s} of 100, {}.",
+                if m == 0 { "never turns off".to_owned() } else { format!("off after {m} min") }
+            ),
+            _ => "What the headset has is read when it connects.".to_owned(),
+        };
+        ui.label(egui::RichText::new(now).weak());
+        ui.label(
+            egui::RichText::new(
+                "Save sends a setting only if the headset holds another value; unticked ones \
+                 are left as the headset has them.",
+            )
+            .weak(),
+        );
     }
 
     /// The equaliser Windows plays the headset through (Logitech's audio
@@ -1402,6 +1442,31 @@ fn zone_editor(ui: &mut egui::Ui, id: &str, zone: &mut Option<ZoneLight>, hex: &
             ui.add(egui::Slider::new(&mut z.brightness, 1..=100).suffix(" %"));
         });
     }
+}
+
+/// The sidetone: ticked, the level is set each time the headset connects;
+/// unticked, 0 is, and the level is kept for when it is ticked again.
+fn sidetone_row(ui: &mut egui::Ui, sidetone: &mut Option<Sidetone>) {
+    ui.horizontal(|ui| {
+        let mut on = sidetone.is_some_and(|s| s.on);
+        if ui
+            .checkbox(&mut on, "Sidetone")
+            .on_hover_text(
+                "How much of your own voice the headset plays back, set each time it \
+                 switches on. Unticked: off (0); the level is kept for when it is ticked \
+                 again.",
+            )
+            .changed()
+        {
+            match sidetone {
+                Some(s) => s.on = on,
+                None => *sidetone = Some(Sidetone { on, level: 0 }),
+            }
+        }
+        if let Some(s) = sidetone {
+            ui.add_enabled(s.on, egui::Slider::new(&mut s.level, 0..=100));
+        }
+    });
 }
 
 /// "71%, 4078 mV, read at 14:32", "asleep; last 91%, 4078 mV, read at 09:05".

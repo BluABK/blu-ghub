@@ -19,6 +19,7 @@ pub struct Config {
     pub settings: Settings,
     pub keyboard: Keyboard,
     pub headset: Headset,
+    pub prox2: ProX2,
     /// For the G-keys, by name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<crate::gkeys::Macro>,
@@ -140,6 +141,23 @@ pub struct Headset {
     pub eq_presets: Vec<EqPreset>,
 }
 
+/// The PRO X 2 LIGHTSPEED headset. Each setting is sent when the headset
+/// connects, and only if it holds another value; unset leaves its own.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProX2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidetone: Option<Sidetone>,
+    /// Minutes without sound before it turns itself off; 0 never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_off_minutes: Option<u8>,
+}
+
+impl ProX2 {
+    /// What the settings window offers for `auto_off_minutes`.
+    pub const AUTO_OFF: [u8; 9] = [0, 5, 10, 15, 20, 30, 45, 60, 90];
+}
+
 /// An equaliser curve saved by name: a gain in dB for each band.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EqPreset {
@@ -252,7 +270,7 @@ impl Config {
             }
             known
         });
-        if let Some(s) = &mut self.headset.sidetone {
+        for s in [&mut self.headset.sidetone, &mut self.prox2.sidetone].into_iter().flatten() {
             s.level = s.level.min(100);
         }
         let gains = |eq: &mut Vec<f32>| {
@@ -455,6 +473,16 @@ mod tests {
         assert_eq!(Config::default().headset.sidetone, None);
         let again: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(again, c);
+    }
+
+    #[test]
+    fn the_pro_x_2_leaves_the_headsets_own_settings_unless_set() {
+        assert_eq!(Config::default().prox2, ProX2::default());
+        assert!(!toml::to_string(&Config::default()).unwrap().contains("prox2."));
+        let c: Config = toml::from_str("[prox2]\nsidetone = 150\nauto_off_minutes = 0\n").unwrap();
+        let c = c.sanitized();
+        assert_eq!(c.prox2.sidetone, Some(Sidetone { on: true, level: 100 }));
+        assert_eq!(c.prox2.auto_off_minutes, Some(0));
     }
 
     #[test]

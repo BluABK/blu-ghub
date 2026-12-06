@@ -844,7 +844,8 @@ impl App {
             let rep = Reporter { shared: self.shared.clone(), hwnd: self.hwnd.0 as isize };
             let headset = self.config.headset.clone();
             let keyboard = keyboard_setup(&self.config);
-            if let Some(w) = devices::start(link, &all, rep, poll, headset, keyboard) {
+            let prox2 = self.config.prox2;
+            if let Some(w) = devices::start(link, &all, rep, poll, headset, keyboard, prox2) {
                 self.workers.push(w);
             }
         }
@@ -897,15 +898,17 @@ impl App {
         let old = std::mem::replace(&mut self.config, new);
         let poll = old.settings.battery_check_minutes != self.config.settings.battery_check_minutes;
         let buttons = old.headset != self.config.headset;
+        let prox2 = old.prox2 != self.config.prox2;
         let keyboard = keyboard_setup(&old) != keyboard_setup(&self.config);
         info!(
             "settings saved{}{}",
-            if poll || buttons { "; restarting workers" } else { "" },
+            if poll || buttons || prox2 { "; restarting workers" } else { "" },
             if keyboard && !poll { "; keyboard settings applied in place" } else { "" }
         );
-        let (stop, keep): (Vec<Worker>, Vec<Worker>) = std::mem::take(&mut self.workers)
-            .into_iter()
-            .partition(|w| poll || (buttons && w.link == Link::Headset));
+        let (stop, keep): (Vec<Worker>, Vec<Worker>) =
+            std::mem::take(&mut self.workers).into_iter().partition(|w| {
+                poll || (buttons && w.link == Link::Headset) || (prox2 && w.link == Link::ProX2)
+            });
         self.workers = keep;
         for w in stop {
             w.stop();
