@@ -24,6 +24,7 @@ use windows::core::GUID;
 
 use crate::audio::{Com, Mic};
 use crate::battery::{self, Battery, HeadsetPower};
+use crate::centurion::{self, CentError, Target};
 use crate::hid::HidInfo;
 use crate::hidpp::{self, Channel, Event, HidppError, RECEIVER, Waker, feature};
 use crate::input::ButtonAction;
@@ -330,22 +331,32 @@ impl Drop for PreviewWorker {
 pub enum Device {
     Keyboard,
     Headset,
+    ProX2,
 }
 
 impl Device {
+    pub const ALL: [Device; 3] = [Device::Keyboard, Device::Headset, Device::ProX2];
+
     pub fn name(self) -> &'static str {
         match self {
             Device::Keyboard => "G915",
             Device::Headset => "G935",
+            Device::ProX2 => "PRO X 2",
         }
     }
 
-    /// A symbol for the kind of device, to tell the two apart at a glance.
+    /// A symbol for the kind of device, to tell a keyboard from a headset
+    /// at a glance.
     pub fn icon(self) -> &'static str {
         match self {
             Device::Keyboard => "\u{2328}",
-            Device::Headset => "\u{1F3A7}",
+            Device::Headset | Device::ProX2 => "\u{1F3A7}",
         }
+    }
+
+    /// Where its battery is in [`Device::ALL`], for per-device state.
+    pub fn index(self) -> usize {
+        self as usize
     }
 
     /// The name with its symbol in front, where people read it: the symbols
@@ -362,16 +373,19 @@ pub enum Link {
     KeyboardReceiver,
     KeyboardCable,
     Headset,
+    ProX2,
 }
 
 impl Link {
-    pub const ALL: [Link; 3] = [Link::KeyboardCable, Link::KeyboardReceiver, Link::Headset];
+    pub const ALL: [Link; 4] =
+        [Link::KeyboardCable, Link::KeyboardReceiver, Link::Headset, Link::ProX2];
 
     fn label(self) -> &'static str {
         match self {
             Link::KeyboardReceiver => "G915",
             Link::KeyboardCable => "G915 (cable)",
             Link::Headset => "G935",
+            Link::ProX2 => "PRO X 2",
         }
     }
 }
@@ -405,6 +419,7 @@ pub struct Status {
     pub keyboard_receiver: LinkStatus,
     pub keyboard_cable: LinkStatus,
     pub headset: LinkStatus,
+    pub prox2: LinkStatus,
 }
 
 impl Status {
@@ -413,6 +428,7 @@ impl Status {
             Link::KeyboardReceiver => &mut self.keyboard_receiver,
             Link::KeyboardCable => &mut self.keyboard_cable,
             Link::Headset => &mut self.headset,
+            Link::ProX2 => &mut self.prox2,
         }
     }
 
@@ -423,7 +439,16 @@ impl Status {
             Device::Keyboard if self.keyboard_cable.state != State::Absent => &self.keyboard_cable,
             Device::Keyboard => &self.keyboard_receiver,
             Device::Headset => &self.headset,
+            Device::ProX2 => &self.prox2,
         }
+    }
+
+    /// The devices to list: those whose receiver, dongle or cable is
+    /// plugged in, or all of them if none is (so it says what it looks for).
+    pub fn listed(&self) -> Vec<Device> {
+        let p: Vec<Device> =
+            Device::ALL.into_iter().filter(|&d| self.device(d).state != State::Absent).collect();
+        if p.is_empty() { Device::ALL.to_vec() } else { p }
     }
 }
 
@@ -573,6 +598,7 @@ pub fn start(
         Link::KeyboardReceiver => (0xC547, "G915 receiver"),
         Link::KeyboardCable => (0xC33E, "G915 cable"),
         Link::Headset => (0x0A87, "G935"),
+        Link::ProX2 => return start_prox2(all, rep, poll),
     };
     let groups = hidpp::hidpp_groups(all, pid);
     let only_one = groups.len() == 1;
@@ -619,6 +645,7 @@ pub fn start(
                     keyboard(ch, link, dev, &rep, poll, keyboard_setup, worker_updates)
                 }
                 Link::Headset => headset(ch, &rep, poll, headset_config, mic.unwrap_or_default()),
+                Link::ProX2 => unreachable!("started by start_prox2"),
             }
             rep.update(link, |s| s.state = State::Absent);
             info!("{}: worker stopped", link.label());
@@ -1721,6 +1748,199 @@ fn headset(
     }
 }
 
+/// The PRO X 2 LIGHTSPEED's dongle.
+const PROX2_PID: u16 = 0x0AF7;
+/// It tells nobody when its battery changes, so while it is on it is read
+/// at least this often.
+const PROX2_POLL: Duration = Duration::from_secs(5 * 60);
+/// After the headset connects, its features answer only after a moment.
+const PROX2_SETTLE: Duration = Duration::from_secs(1);
+/// Reads tried after a connection before giving up until the next one.
+const PROX2_TRIES: u8 = 3;
+
+fn start_prox2(all: &[HidInfo], rep: Reporter, poll: Duration) -> Option<Worker> {
+    let info = centurion::collection(all, PROX2_PID)?;
+    let ch = match centurion::Channel::open(info) {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("PRO X 2: cannot open its dongle: {e:#}");
+            return None;
+        }
+    };
+    let link = Link::ProX2;
+    let waker = ch.waker();
+    let finished = Arc::new(AtomicBool::new(false));
+    let done = finished.clone();
+    let thread = std::thread::Builder::new()
+        .name(format!("worker-{}", link.label()))
+        .spawn(move || {
+            info!("{}: worker started", link.label());
+            prox2(ch, &rep, poll.min(PROX2_POLL));
+            rep.update(link, |s| s.state = State::Absent);
+            info!("{}: worker stopped", link.label());
+            done.store(true, Ordering::SeqCst);
+        })
+        .ok()?;
+    Some(Worker { link, waker, finished, thread: Some(thread), updates: None })
+}
+
+/// The PRO X 2's battery, finding its feature first if need be.
+fn prox2_battery(
+    ch: &mut centurion::Channel,
+    h: Target,
+    idx: &mut Option<u8>,
+) -> Result<Battery, CentError> {
+    let i = match *idx {
+        Some(i) => i,
+        None => {
+            let i = ch
+                .feature_index(h, centurion::feature::BATTERY)?
+                .ok_or_else(|| CentError::Io("the headset has no battery feature".into()))?;
+            *idx = Some(i);
+            i
+        }
+    };
+    let p = ch.request(h, i, 0, &[]).inspect_err(|e| {
+        // An index that no longer answers is looked up again next time.
+        if matches!(e, CentError::Code(_)) {
+            *idx = None;
+        }
+    })?;
+    battery::from_prox2(&p).ok_or_else(|| CentError::Io(format!("bad battery reply {p:02X?}")))
+}
+
+/// What the PRO X 2 says about its settings, read once per connection.
+fn prox2_details(ch: &mut centurion::Channel, h: Target) -> super::details::Details {
+    use centurion::feature;
+    let mut d = super::details::Details::default();
+    let read = |ch: &mut centurion::Channel, id: u16| -> Option<Vec<u8>> {
+        let i = ch.feature_index(h, id).ok().flatten()?;
+        ch.request(h, i, 0, &[]).map_err(|e| debug!("PRO X 2: {}: {e}", feature::name(id))).ok()
+    };
+    // [microphones, microphone id, level], the first microphone's.
+    d.sidetone = read(ch, feature::SIDETONE).and_then(|p| p.get(2).copied());
+    d.auto_off_minutes = read(ch, feature::AUTO_SLEEP).and_then(|p| p.first().copied());
+    d
+}
+
+/// The PRO X 2's worker. The dongle says when the headset connects and
+/// goes; the battery is read then, and while it is on every `poll`. While
+/// it is off nothing is sent.
+fn prox2(mut ch: centurion::Channel, rep: &Reporter, poll: Duration) {
+    let link = Link::ProX2;
+    let h = match ch.headset() {
+        Ok(h) => h,
+        Err(e) => {
+            warn!("PRO X 2: {e:#}");
+            return;
+        }
+    };
+    let Target::Headset(bridge) = h else { return };
+    rep.update(link, |s| s.state = State::Sleeping);
+    let mut idx: Option<u8> = None;
+    let mut on = false;
+    // When to read next, and how many more tries a connection gets.
+    let mut read_at = Some(Instant::now());
+    let mut tries = 1u8;
+    let mut details_read = false;
+    loop {
+        if read_at.is_some_and(|t| t <= Instant::now()) {
+            read_at = None;
+            match prox2_battery(&mut ch, h, &mut idx) {
+                Ok(b) => {
+                    debug!("PRO X 2: {}", b.short());
+                    on = true;
+                    tries = 0;
+                    read_at = Some(Instant::now() + poll);
+                    rep.update(link, |s| {
+                        s.state = State::Connected;
+                        s.battery = Some(b);
+                    });
+                    if !details_read {
+                        details_read = true;
+                        let d = prox2_details(&mut ch, h);
+                        rep.update(link, |s| s.details = d);
+                    }
+                }
+                Err(CentError::Io(e)) if e.contains("went away") => {
+                    info!("PRO X 2: {e}");
+                    return;
+                }
+                Err(e) if tries > 1 => {
+                    debug!("PRO X 2: no reading yet ({e}); trying again");
+                    tries -= 1;
+                    read_at = Some(Instant::now() + PROX2_SETTLE * 2);
+                }
+                Err(CentError::HeadsetOff) => {
+                    debug!("PRO X 2: switched off");
+                    on = false;
+                    tries = 0;
+                    rep.update(link, |s| s.state = State::Sleeping);
+                }
+                Err(e) => {
+                    warn!("PRO X 2: battery read failed: {e}");
+                    tries = 0;
+                    if on {
+                        read_at = Some(Instant::now() + poll);
+                    }
+                }
+            }
+        }
+        let timeout = read_at.map(|t| t.saturating_duration_since(Instant::now()));
+        match ch.wait_event(timeout) {
+            Err(e) => {
+                info!("PRO X 2: {e}");
+                return;
+            }
+            Ok(None) => {}
+            Ok(Some(centurion::Event::Control(QUIT))) => return,
+            // "Read batteries now": also when it looks off, in case the
+            // connection was missed.
+            Ok(Some(centurion::Event::Control(_))) => {
+                read_at = Some(Instant::now());
+                tries = 1;
+            }
+            Ok(Some(centurion::Event::Incoming(i))) if i.endpoint == 0 => {
+                match centurion::connection_event(&i.data, bridge) {
+                    Some(true) => {
+                        debug!("PRO X 2: connected");
+                        rep.update(link, |s| s.state = State::Connected);
+                        read_at = Some(Instant::now() + PROX2_SETTLE);
+                        tries = PROX2_TRIES;
+                    }
+                    Some(false) => {
+                        debug!("PRO X 2: gone");
+                        on = false;
+                        read_at = None;
+                        tries = 0;
+                        details_read = false;
+                        rep.update(link, |s| s.state = State::Sleeping);
+                    }
+                    None => match centurion::headset_event(&i.data, bridge) {
+                        // Should it ever say: the battery by itself.
+                        Some((f, 0, d)) if Some(f) == idx => {
+                            if let Some(b) = battery::from_prox2(d) {
+                                debug!("PRO X 2: {} (told)", b.short());
+                                on = true;
+                                read_at = Some(Instant::now() + poll);
+                                rep.update(link, |s| {
+                                    s.state = State::Connected;
+                                    s.battery = Some(b);
+                                });
+                            }
+                        }
+                        Some((f, func, d)) => {
+                            debug!("PRO X 2: event from feature {f} function {func}: {d:02X?}")
+                        }
+                        None => {}
+                    },
+                }
+            }
+            Ok(Some(centurion::Event::Incoming(_))) => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1851,5 +2071,21 @@ mod tests {
         assert_eq!(s.device(Device::Keyboard).state, State::Sleeping);
         s.keyboard_cable.state = State::Connected;
         assert_eq!(s.device(Device::Keyboard).state, State::Connected);
+    }
+
+    #[test]
+    fn only_plugged_in_devices_are_listed_unless_none_is() {
+        let mut s = Status::default();
+        assert_eq!(s.listed(), Device::ALL);
+        s.keyboard_receiver.state = State::Sleeping;
+        s.prox2.state = State::Connected;
+        assert_eq!(s.listed(), [Device::Keyboard, Device::ProX2]);
+    }
+
+    #[test]
+    fn devices_index_their_own_slots() {
+        for (n, d) in Device::ALL.into_iter().enumerate() {
+            assert_eq!(d.index(), n);
+        }
     }
 }

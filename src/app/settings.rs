@@ -424,8 +424,9 @@ enum Tab {
 
 impl Settings {
     fn overview_tab(&mut self, ui: &mut egui::Ui, status: &Status) {
-        ui.columns(2, |c| {
-            for (col, device) in c.iter_mut().zip([Device::Keyboard, Device::Headset]) {
+        let devices = status.listed();
+        ui.columns(devices.len(), |c| {
+            for (col, device) in c.iter_mut().zip(devices) {
                 col.heading(device.label());
                 col.label(device_line(device, status));
                 col.add_space(6.0);
@@ -797,6 +798,14 @@ impl Settings {
                 if let Some(s) = d.sidetone {
                     ui.label("Sidetone");
                     ui.label(format!("{s} of 100"));
+                    ui.end_row();
+                }
+                if let Some(m) = d.auto_off_minutes {
+                    ui.label("Turns off");
+                    ui.label(match m {
+                        0 => "never by itself".to_owned(),
+                        m => format!("after {m} min without sound"),
+                    });
                     ui.end_row();
                 }
                 if let Some(bands) = &d.eq {
@@ -1400,13 +1409,16 @@ fn zone_editor(ui: &mut egui::Ui, id: &str, zone: &mut Option<ZoneLight>, hex: &
 /// that draws nothing until something changes.
 fn device_line(device: Device, status: &Status) -> String {
     let s = status.device(device);
-    let off = if device == Device::Headset { "switched off" } else { "asleep" };
+    let off = if device == Device::Keyboard { "asleep" } else { "switched off" };
     // Status::device prefers the cable while it is plugged in.
     let cable = device == Device::Keyboard && status.keyboard_cable.state != State::Absent;
     let via = if cable { " (cable)" } else { "" };
     let reading = s.battery.as_ref().map(|b| {
         let at = chrono::DateTime::<chrono::Local>::from(b.at).format("%H:%M");
-        format!("{}, {} mV, read at {at}", b.shown(), b.millivolts)
+        match b.millivolts {
+            0 => format!("{}, read at {at}", b.shown()),
+            mv => format!("{}, {mv} mV, read at {at}", b.shown()),
+        }
     });
     match (&s.state, reading) {
         (State::Absent, _) => "not connected".into(),
@@ -1433,6 +1445,16 @@ mod tests {
             format!("asleep; last \u{1F50B} 91%, 4078 mV, read at {at}")
         );
         assert_eq!(device_line(Device::Headset, &s), "not connected");
+    }
+
+    #[test]
+    fn a_reading_without_a_voltage_shows_none() {
+        let mut s = Status::default();
+        s.prox2.state = State::Connected;
+        let b = crate::battery::from_prox2(&[0x2A, 0x2A, 0x01]).unwrap();
+        let at = chrono::DateTime::<chrono::Local>::from(b.at).format("%H:%M").to_string();
+        s.prox2.battery = Some(b);
+        assert_eq!(device_line(Device::ProX2, &s), format!("\u{1F50B} 42% charging, read at {at}"));
     }
 
     #[test]

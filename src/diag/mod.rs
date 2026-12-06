@@ -11,6 +11,7 @@ pub mod light;
 pub mod onboard;
 pub mod power;
 pub mod probe;
+pub mod prox2;
 pub mod slots;
 pub mod sniff;
 

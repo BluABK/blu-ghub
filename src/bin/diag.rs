@@ -14,7 +14,8 @@ use anyhow::{Result, bail};
 
 fn usage() -> &'static str {
     "usage:\n  BluGHub-diag caps\n  BluGHub-diag keys  [--minutes N] [--echo]\n  BluGHub-diag sniff [--minutes N] [--headset-all]\n  \
-     BluGHub-diag probe\n  BluGHub-diag dump-onboard\n  BluGHub-diag slots\n\n\
+     BluGHub-diag probe\n  BluGHub-diag prox2-probe [--seconds N]\n  BluGHub-diag dump-onboard\n  \
+     BluGHub-diag slots\n\n\
      Writing the keyboard's on-board memory (each saves a backup first and\n\
      verifies the result):\n  \
      BluGHub-diag write-test SECTOR          write a profile back unchanged\n  \
@@ -30,9 +31,9 @@ fn usage() -> &'static str {
      BluGHub-diag host-test [--leave]        try host mode, then back to on-board\n  \
      BluGHub-diag host-test --divert         the same with the G-keys taken, and 90 s idle\n  \
      BluGHub-diag host-test --restore        put the keyboard back in on-board mode\n\n\
-     caps, keys and sniff send nothing to any device; probe, dump-onboard and slots send\n\
-     read requests only, as does power-config without set; the others write as their\n\
-     headings say.\n\
+     caps, keys and sniff send nothing to any device; probe, prox2-probe, dump-onboard and\n\
+     slots send read requests only, as does power-config without set; the others write as\n\
+     their headings say.\n\
      Logs go to %APPDATA%\\BluGHub\\diag\\."
 }
 
@@ -47,6 +48,7 @@ fn parse_sector(s: &str) -> Result<u16> {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut minutes = None;
+    let mut seconds = 30;
     let mut echo = false;
     let mut headset_all = false;
     let mut claim = false;
@@ -61,6 +63,10 @@ fn main() -> Result<()> {
                 let Some(v) = it.next() else { bail!("--minutes needs a number\n\n{}", usage()) };
                 minutes =
                     Some(v.parse::<u64>().map_err(|_| anyhow::anyhow!("bad --minutes: {v}"))?);
+            }
+            "--seconds" | "-s" => {
+                let Some(v) = it.next() else { bail!("--seconds needs a number\n\n{}", usage()) };
+                seconds = v.parse::<u64>().map_err(|_| anyhow::anyhow!("bad --seconds: {v}"))?;
             }
             "--echo" => echo = true,
             "--headset-all" => headset_all = true,
@@ -78,6 +84,7 @@ fn main() -> Result<()> {
     match rest.as_slice() {
         ["caps"] => blu_ghub::diag::caps::run(),
         ["probe"] => blu_ghub::diag::probe::run(),
+        ["prox2-probe"] => blu_ghub::diag::prox2::run(seconds),
         ["dump-onboard"] => blu_ghub::diag::onboard::dump(),
         ["write-test", sector] => blu_ghub::diag::onboard::write_test(parse_sector(sector)?),
         ["set-gkeys", sector, assignments @ ..] => {

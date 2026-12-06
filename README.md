@@ -1,8 +1,9 @@
 # blu-ghub
 
 A small replacement for Logitech G HUB, for a G915 keyboard on its LIGHTSPEED
-receiver and a G935 headset: battery levels, keyboard lighting, G-key macros
-and headset buttons, without G HUB's background agent.
+receiver, a G935 headset and a PRO X 2 LIGHTSPEED headset: battery levels,
+keyboard lighting, G-key macros and headset buttons, without G HUB's
+background agent.
 
 G HUB's agent can sit at a full CPU core for days and leak memory, and while it
 does, typing suffers. The aim here is the opposite: a program that is idle when
@@ -10,7 +11,7 @@ nothing happens, sends nothing to the devices unless something needs changing,
 and never sits in the keystroke path.
 
 blu-ghub is an independent project, not made, endorsed or supported by
-Logitech. Logitech, G HUB, LIGHTSPEED, G915 and G935 are Logitech's
+Logitech. Logitech, G HUB, LIGHTSPEED, G915, G935 and PRO X 2 are Logitech's
 trademarks, named here only to say what this works with. It talks to the
 devices through what they already accept from software, worked out from
 open-source projects (Solaar, libratbag, OpenRGB, HeadsetControl, keyleds)
@@ -20,7 +21,8 @@ and save a backup first.
 
 ## Status
 
-- **BluGHub** (the tray app): battery levels for the G915 and G935, the
+- **BluGHub** (the tray app): battery levels for the G915, G935 and PRO X 2
+  (with its sidetone and auto-off time in the Overview), the
   G935's G1-G3 as media keys and its lighting if you configure them, and a
   per-key layout editor for the G915 with a live preview on the keyboard.
 - **BluGHub-diag**: the diagnostics used to work out what the devices do, and
@@ -32,11 +34,13 @@ working with nothing installed.
 
 ## BluGHub
 
-A tray icon. Hover it for both devices' battery; click it for the menu:
+A tray icon. Hover it for the battery of each device that is plugged in;
+click it for the menu:
 
 ```
 G915: 91%
 G935: 76%
+PRO X 2: off (last 64%)
 ---------------------
 Settings…
 Read batteries now
@@ -47,8 +51,9 @@ Open log folder
 Quit
 ```
 
-**Settings…** opens a window in tabs: *Overview* (both devices side by
-side: state, battery, voltage, the time of the reading, and their details;
+**Settings…** opens a window in tabs: *Overview* (the devices plugged
+in, side by side: state, battery, voltage, the time of the reading, and
+their details;
 the low-battery warning, how often batteries are read, how long logs are
 kept, Start with Windows), the G915's *G-keys* and *layout* (below),
 *Macros*, and the *G935* (buttons, sound, lighting). Save applies them at
@@ -348,7 +353,7 @@ nothing over.
 ## BluGHub-diag
 
 A console program. `caps`, `keys` and `sniff` send nothing to any device;
-`probe` and `dump-onboard` send HID++ *read* requests only.
+`probe`, `prox2-probe` and `dump-onboard` send *read* requests only.
 
 | Command | What it does |
 |---|---|
@@ -356,6 +361,7 @@ A console program. `caps`, `keys` and `sniff` send nothing to any device;
 | `BluGHub-diag keys [--minutes N]` | Key-timing logger. Watches every keyboard through Raw Input (a copy of the input, not a hook, so it cannot slow typing) and flags the signatures of lost or late key releases. |
 | `BluGHub-diag sniff [--minutes N] [--headset-all]` | Passive capture of the HID++ traffic from the receiver and the headset: notifications, and replies to whatever other program is talking to them. `--headset-all` also listens to the headset's other collections (volume wheel, telephony, its vendor channel) and names what their reports carry from their own descriptors. |
 | `BluGHub-diag probe` | Asks the receiver, keyboard and headset what they are and support: feature table, name, firmware, battery, on-board profile mode, lighting zones and effects. Only "get" requests. |
+| `BluGHub-diag prox2-probe [--seconds N]` | Asks the PRO X 2's dongle and headset what they support (feature tables, battery, auto-off, sidetone, equaliser), then logs what they send by themselves for N seconds (30 by default). Only read requests; never the serial number. |
 | `BluGHub-diag dump-onboard` | Reads the keyboard's on-board profile memory into one file per sector, with checksums: the backup to have before anything is ever written there. |
 
 ### Changing the keyboard's on-board G-keys
@@ -382,10 +388,11 @@ Each write first reads the profile and checks its checksum, saves it to
 `restore-sector` takes), then writes and reads it back to compare. A change to
 the active profile takes effect immediately.
 
-`probe`, `dump-onboard` and the writing commands refuse to run while another
+`probe`, `prox2-probe`, `dump-onboard` and the writing commands refuse to run while another
 blu-ghub process is talking to the devices. What they found is written up in
-[docs/protocol-g915.md](docs/protocol-g915.md) and
-[docs/protocol-g935.md](docs/protocol-g935.md).
+[docs/protocol-g915.md](docs/protocol-g915.md),
+[docs/protocol-g935.md](docs/protocol-g935.md) and
+[docs/protocol-pro-x-2.md](docs/protocol-pro-x-2.md).
 
 Everything is also written to `%APPDATA%\BluGHub\diag\<mode>-<date>-<time>.log`.
 Ctrl+C (or closing the console) stops a run and writes a summary; long runs

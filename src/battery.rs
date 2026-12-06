@@ -1,17 +1,18 @@
-//! Battery voltage to charge, for both devices.
+//! Battery readings for every device.
 //!
-//! Neither device reports a percentage: the G915 (feature 0x1001) and the
-//! G935 (0x1F20) report the cell voltage and a status byte, and the host
-//! turns the voltage into a percentage with a discharge curve. Li-ion voltage
-//! is flat through most of the discharge, so the curve matters more than the
-//! arithmetic. While charging the voltage reads high, so the percentage is
-//! shown as an estimate.
+//! The G915 (feature 0x1001) and the G935 (0x1F20) report no percentage,
+//! only the cell voltage and a status byte; the host turns the voltage into
+//! a percentage with a discharge curve. Li-ion voltage is flat through most
+//! of the discharge, so the curve matters more than the arithmetic. While
+//! charging the voltage reads high, so the percentage is shown as an
+//! estimate. The PRO X 2 reports its percentage itself, and no voltage.
 
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Battery {
     pub percent: u8,
+    /// 0 where the device does not say (the PRO X 2).
     pub millivolts: u16,
     pub charging: bool,
     pub full: bool,
@@ -148,6 +149,21 @@ pub fn from_g935(p: &[u8]) -> Option<HeadsetPower> {
     }))
 }
 
+/// Decode the PRO X 2's BATTERY (0x0104) reply: `[percent, percent again,
+/// state]`, state 0 discharging, 1 charging, 2 charging over USB, 3 full.
+pub fn from_prox2(p: &[u8]) -> Option<Battery> {
+    if p.len() < 3 || p[0] > 100 {
+        return None;
+    }
+    Some(Battery {
+        percent: p[0],
+        millivolts: 0,
+        charging: matches!(p[2], 1 | 2),
+        full: p[2] == 3,
+        at: SystemTime::now(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +212,16 @@ mod tests {
             Some(HeadsetPower::On(b)) => assert!(b.charging),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_pro_x_2_says_its_percentage_and_state() {
+        let b = from_prox2(&[0x2A, 0x2A, 0x00]).unwrap();
+        assert_eq!((b.percent, b.charging, b.full), (42, false, false));
+        assert!(from_prox2(&[0x2A, 0x2A, 0x01]).unwrap().charging);
+        assert!(from_prox2(&[0x2A, 0x2A, 0x02]).unwrap().charging);
+        assert!(from_prox2(&[0x64, 0x64, 0x03]).unwrap().full);
+        assert_eq!(from_prox2(&[0xC8, 0x00, 0x00]), None);
+        assert_eq!(from_prox2(&[0x2A]), None);
     }
 }

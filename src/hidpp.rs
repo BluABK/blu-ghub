@@ -196,7 +196,7 @@ pub struct Incoming {
 
 /// Pseudo-endpoints on the report queue: a message from the owner of the
 /// channel, and a reader announcing that its device went away.
-const CONTROL: usize = usize::MAX;
+pub const CONTROL: usize = usize::MAX;
 const GONE: usize = usize::MAX - 1;
 
 /// Wakes a thread blocked in [`Channel::wait_event`] with a control code.
@@ -204,6 +204,11 @@ const GONE: usize = usize::MAX - 1;
 pub struct Waker(Sender<Report>);
 
 impl Waker {
+    /// A waker for any queue of reports that knows [`CONTROL`].
+    pub fn new(tx: Sender<Report>) -> Self {
+        Waker(tx)
+    }
+
     pub fn wake(&self, code: u8) {
         let _ = self.0.send(Report { endpoint: CONTROL, at: Instant::now(), data: vec![code] });
     }

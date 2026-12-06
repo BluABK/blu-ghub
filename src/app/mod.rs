@@ -125,7 +125,7 @@ struct App {
     tray_ok: bool,
     tray_retries: u8,
     /// Devices already warned about, cleared once charged again.
-    warned_low: [bool; 2],
+    warned_low: [bool; Device::ALL.len()],
     shut_down: bool,
     hidpp_lock: Option<HidppLock>,
     /// Waits for a probe to release the HID++ lock; stopped on shutdown.
@@ -331,7 +331,7 @@ pub fn run(args: &[String]) -> Result<()> {
             workers: Vec::new(),
             tray_ok: false,
             tray_retries: 0,
-            warned_low: [false; 2],
+            warned_low: [false; Device::ALL.len()],
             shut_down: false,
             hidpp_lock,
             lock_waiter,
@@ -691,7 +691,7 @@ fn copy_wide(dst: &mut [u16], s: &str) {
 fn describe(device: Device, status: &Status) -> String {
     let s = status.device(device);
     let name = device.label();
-    let off = if device == Device::Headset { "off" } else { "asleep" };
+    let off = if device == Device::Keyboard { "asleep" } else { "off" };
     match (&s.state, &s.battery) {
         (State::Absent, _) => format!("{name}: not connected"),
         (State::Connected, Some(b)) => format!("{name}: {}", b.shown()),
@@ -713,7 +713,12 @@ impl App {
 
     fn tooltip(&self) -> String {
         let s = self.shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        format!("BluGHub\n{}\n{}", describe(Device::Keyboard, &s), describe(Device::Headset, &s))
+        let mut t = String::from("BluGHub");
+        for d in s.listed() {
+            t.push('\n');
+            t.push_str(&describe(d, &s));
+        }
+        t
     }
 
     /// Add the icon; if the shell does not take it (Explorer still starting
@@ -790,7 +795,8 @@ impl App {
             return;
         }
         let s = self.shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for (i, device) in [Device::Keyboard, Device::Headset].into_iter().enumerate() {
+        for device in Device::ALL {
+            let i = device.index();
             let d = s.device(device);
             let Some(b) = &d.battery else { continue };
             if d.state != State::Connected {
@@ -912,7 +918,7 @@ impl App {
         }
         self.reconcile_workers();
         // The low-battery level applies from the next reading on.
-        self.warned_low = [false; 2];
+        self.warned_low = [false; Device::ALL.len()];
     }
 
     /// Everything back to the devices and taken again, painted from
@@ -956,7 +962,7 @@ impl App {
 fn show_menu(hwnd: HWND, status: &Status, at: POINT) -> usize {
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return 0 };
     unsafe {
-        for (i, device) in [Device::Keyboard, Device::Headset].into_iter().enumerate() {
+        for (i, device) in status.listed().into_iter().enumerate() {
             let line = HSTRING::from(describe(device, status));
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 100 + i, &line);
         }
@@ -1006,5 +1012,13 @@ mod tests {
         s.keyboard_receiver.battery = crate::battery::from_g915(&[0x0F, 0xEE, 0x00]);
         assert_eq!(describe(Device::Keyboard, &s), "\u{2328} G915: asleep (last \u{1F50B} 91%)");
         assert_eq!(describe(Device::Headset, &s), "\u{1F3A7} G935: not connected");
+    }
+
+    #[test]
+    fn a_switched_off_pro_x_2_says_off() {
+        let mut s = Status::default();
+        s.prox2.state = State::Sleeping;
+        s.prox2.battery = crate::battery::from_prox2(&[0x2A, 0x2A, 0x00]);
+        assert_eq!(describe(Device::ProX2, &s), "\u{1F3A7} PRO X 2: off (last \u{1F50B} 42%)");
     }
 }

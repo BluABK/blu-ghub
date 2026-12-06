@@ -31,6 +31,8 @@ pub struct Details {
     pub profile: Option<String>,
     /// 0-100.
     pub sidetone: Option<u8>,
+    /// Minutes without sound before the headset turns itself off (0: never).
+    pub auto_off_minutes: Option<u8>,
     /// The equaliser Windows plays the headset through (Logitech's audio
     /// processing), as (Hz, dB) per band.
     pub eq: Option<Vec<(f32, f32)>>,

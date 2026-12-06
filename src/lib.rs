@@ -25,6 +25,7 @@ pub mod app_paths;
 pub mod audio;
 pub mod audio_fx;
 pub mod battery;
+pub mod centurion;
 pub mod clipboard;
 pub mod config;
 pub mod diag;
